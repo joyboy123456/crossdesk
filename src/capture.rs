@@ -375,8 +375,8 @@ impl CaptureTask {
                         Some(CaptureRequest::SetReleaseBind(bind)) => {
                             self.release_bind.borrow_mut().clone_from(&bind);
                         }
-                        Some(CaptureRequest::SetClipboard { text, .. }) => {
-                            self.clipboard_text = text;
+                        Some(CaptureRequest::SetClipboard { text, broadcast }) => {
+                            self.update_clipboard(text, broadcast && retry_at.is_some()).await;
                         }
                     },
                     Some((handle, event)) = self.conn.recv() => {
@@ -584,12 +584,7 @@ impl CaptureTask {
                         self.release_bind.borrow_mut().clone_from(&bind);
                     }
                     Some(CaptureRequest::SetClipboard { text, broadcast }) => {
-                        self.clipboard_text = text;
-                        if broadcast {
-                            if let Some(text) = self.clipboard_text.as_deref() {
-                                self.conn.broadcast_clipboard(text).await;
-                            }
-                        }
+                        self.update_clipboard(text, broadcast).await;
                     }
                 },
                 _ = heartbeat.tick() => {
@@ -1030,6 +1025,15 @@ impl CaptureTask {
             release_result
         } else {
             capture.release(edge_ratio).await
+        }
+    }
+
+    async fn update_clipboard(&mut self, text: Option<String>, broadcast: bool) {
+        self.clipboard_text = text;
+        if broadcast {
+            if let Some(text) = self.clipboard_text.as_deref() {
+                self.conn.broadcast_clipboard(text).await;
+            }
         }
     }
 
