@@ -31,6 +31,9 @@ pub enum CaptureError {
     EndOfStream,
     #[error("io error: `{0}`")]
     Io(#[from] std::io::Error),
+    #[cfg(windows)]
+    #[error("Windows input capture queue is full; local input has been released")]
+    WindowsQueueFull,
     #[cfg(libei)]
     #[error("libei error: `{0}`")]
     Reis(#[from] reis::Error),
@@ -55,6 +58,9 @@ pub enum CaptureError {
     #[cfg(target_os = "macos")]
     #[error("Event tap disabled")]
     EventTapDisabled,
+    #[cfg(target_os = "macos")]
+    #[error("macOS event tap did not acknowledge local input release")]
+    MacosReleaseTimedOut,
 }
 
 #[derive(Debug, Error)]

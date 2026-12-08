@@ -283,18 +283,23 @@ impl Stream for InputCapture {
             Err(e) => return Poll::Ready(Some(Err(e))),
         };
 
-        // Track key presses for release recovery and preserve the backend's
-        // modifier snapshot verbatim for heartbeat synchronization.
-        self.track_input_state(event);
-
         let len = self
             .position_map
             .get(&pos)
             .map(|ids| ids.len())
             .unwrap_or(0);
+        if len == 0 {
+            // The backend returned Ready and may have more events buffered.
+            // Yield, but ensure the next event can be polled without new input.
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+
+        // Track only events delivered to a client. Queued events from a
+        // removed barrier must not change another session's key state.
+        self.track_input_state(event);
 
         match len {
-            0 => Poll::Pending,
             1 => Poll::Ready(Some(Ok((
                 self.position_map.get(&pos).expect("no id")[0],
                 event,
@@ -393,6 +398,80 @@ async fn create(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::task::{ArcWake, waker};
+    use std::pin::Pin;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::task::Context;
+
+    struct PollWake(AtomicBool);
+
+    impl ArcWake for PollWake {
+        fn wake_by_ref(arc_self: &Arc<Self>) {
+            arc_self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    struct BufferedCapture(VecDeque<(Position, CaptureEvent)>);
+
+    impl Stream for BufferedCapture {
+        type Item = Result<(Position, CaptureEvent), CaptureError>;
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Ready(self.0.pop_front().map(Ok))
+        }
+    }
+
+    #[async_trait]
+    impl Capture for BufferedCapture {
+        async fn create(&mut self, _: Position) -> Result<(), CaptureError> {
+            Ok(())
+        }
+
+        async fn destroy(&mut self, _: Position) -> Result<(), CaptureError> {
+            Ok(())
+        }
+
+        async fn release(&mut self, _: Option<f64>) -> Result<(), CaptureError> {
+            Ok(())
+        }
+
+        async fn terminate(&mut self) -> Result<(), CaptureError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn unmapped_ready_capture_schedules_another_poll() {
+        let mut capture = InputCapture::new(Some(Backend::Dummy))
+            .await
+            .expect("dummy capture");
+        capture.capture = Box::new(BufferedCapture(VecDeque::from([
+            (
+                Position::Left,
+                CaptureEvent::Input(Event::Keyboard(KeyboardEvent::Key {
+                    time: 0,
+                    key: scancode::Linux::KeyLeftCtrl as u32,
+                    state: 1,
+                })),
+            ),
+            (Position::Right, CaptureEvent::Begin { ratio: None }),
+        ])));
+        capture.create(7, Position::Right).await.unwrap();
+        let wake = Arc::new(PollWake(AtomicBool::new(false)));
+        let waker = waker(Arc::clone(&wake));
+        let mut cx = Context::from_waker(&waker);
+
+        assert!(Pin::new(&mut capture).poll_next(&mut cx).is_pending());
+        assert!(wake.0.load(Ordering::Relaxed));
+        assert!(matches!(
+            Pin::new(&mut capture).poll_next(&mut cx),
+            Poll::Ready(Some(Ok((7, CaptureEvent::Begin { .. }))))
+        ));
+        assert!(capture.take_pressed_keys().is_empty());
+    }
 
     #[tokio::test]
     async fn caps_lock_pulse_does_not_remain_pressed_and_locked_state_is_cached() {

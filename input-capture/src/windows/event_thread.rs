@@ -8,6 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::oneshot;
 use windows::Win32::Foundation::{FALSE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     DEVMODEW, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS,
@@ -34,7 +35,7 @@ use input_event::{
 
 #[cfg(feature = "metrics")]
 use super::EVENT_CHANNEL_CAPACITY;
-use super::{CaptureEvent, Position, display_util};
+use super::{CaptureError, CaptureEvent, Position, display_util};
 
 pub(crate) struct EventThread {
     request_buffer: Arc<Mutex<Vec<ClientUpdate>>>,
@@ -43,9 +44,12 @@ pub(crate) struct EventThread {
 }
 
 impl EventThread {
-    pub(crate) fn new(event_tx: Sender<(Position, CaptureEvent)>) -> Self {
+    pub(crate) fn new(
+        event_tx: Sender<(Position, CaptureEvent)>,
+        fault_tx: oneshot::Sender<CaptureError>,
+    ) -> Self {
         let request_buffer = Default::default();
-        let (thread, thread_id) = start(event_tx, Arc::clone(&request_buffer));
+        let (thread, thread_id) = start(event_tx, fault_tx, Arc::clone(&request_buffer));
         Self {
             request_buffer,
             thread: Some(thread),
@@ -124,30 +128,12 @@ enum ClientUpdate {
     Destroy(Position),
 }
 
-fn blocking_send_event(pos: Position, event: CaptureEvent) {
-    EVENT_TX.with_borrow_mut(|tx| {
-        let tx = tx.as_mut().unwrap();
-        #[cfg(feature = "metrics")]
-        let kind = crate::observability::event_kind(&event);
-        let result = tx.blocking_send((pos, event));
-        #[cfg(feature = "metrics")]
-        if result.is_ok() {
-            crate::observability::record_enqueued(
-                "windows_capture",
-                kind,
-                EVENT_CHANNEL_CAPACITY.saturating_sub(tx.capacity()),
-            );
-        }
-        result.unwrap();
-    })
-}
-
-fn try_send_event(
-    pos: Position,
-    event: CaptureEvent,
-) -> Result<(), TrySendError<(Position, CaptureEvent)>> {
-    EVENT_TX.with_borrow_mut(|tx| {
-        let tx = tx.as_mut().unwrap();
+// The hook thread must keep pumping Windows messages even if the service
+// stops consuming input. After a failure, stop capturing until the backend
+// is rebuilt and report the fault separately from the backed-up event queue.
+fn enqueue_event(pos: Position, event: CaptureEvent) -> bool {
+    let result = EVENT_TX.with_borrow(|tx| {
+        let tx = tx.as_ref().expect("hook event sender");
         #[cfg(feature = "metrics")]
         let kind = crate::observability::event_kind(&event);
         let result = tx.try_send((pos, event));
@@ -166,7 +152,17 @@ fn try_send_event(
             Err(TrySendError::Closed(_)) => {}
         }
         result
-    })
+    });
+    if let Err(error) = result {
+        ACTIVE_CLIENT.take();
+        if let Some(tx) = FAULT_TX.take() {
+            if matches!(error, TrySendError::Full(_)) {
+                let _ = tx.send(CaptureError::WindowsQueueFull);
+            }
+        }
+        return false;
+    }
+    true
 }
 
 thread_local! {
@@ -176,6 +172,8 @@ thread_local! {
     static ACTIVE_CLIENT: Cell<Option<Position>> = const { Cell::new(None) };
     /// input event channel
     static EVENT_TX: RefCell<Option<Sender<(Position, CaptureEvent)>>> = const { RefCell::new(None) };
+    /// also serves as a latch to prevent another grab after capture fails
+    static FAULT_TX: RefCell<Option<oneshot::Sender<CaptureError>>> = const { RefCell::new(None) };
     /// position of barrier entry
     static ENTRY_POINT: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
     /// previous mouse position
@@ -198,13 +196,15 @@ fn get_msg() -> Option<MSG> {
 
 fn start(
     event_tx: Sender<(Position, CaptureEvent)>,
+    fault_tx: oneshot::Sender<CaptureError>,
     request_buffer: Arc<Mutex<Vec<ClientUpdate>>>,
 ) -> (thread::JoinHandle<()>, u32) {
     /* condition variable to wait for thead id */
     let thread_id = Arc::new((Condvar::new(), Mutex::new(None)));
     let thread_id_ = Arc::clone(&thread_id);
 
-    let msg_thread = thread::spawn(|| start_routine(thread_id_, event_tx, request_buffer));
+    let msg_thread =
+        thread::spawn(|| start_routine(thread_id_, event_tx, fault_tx, request_buffer));
 
     /* wait for thread to set its id */
     let (cond, thread_id) = &*thread_id;
@@ -218,16 +218,11 @@ fn start(
 fn start_routine(
     ready: Arc<(Condvar, Mutex<Option<u32>>)>,
     event_tx: Sender<(Position, CaptureEvent)>,
+    fault_tx: oneshot::Sender<CaptureError>,
     request_buffer: Arc<Mutex<Vec<ClientUpdate>>>,
 ) {
     EVENT_TX.replace(Some(event_tx));
-    /* communicate thread id */
-    {
-        let (cnd, mtx) = &*ready;
-        let mut ready = mtx.lock().unwrap();
-        *ready = Some(unsafe { GetCurrentThreadId() });
-        cnd.notify_one();
-    }
+    FAULT_TX.replace(Some(fault_tx));
 
     let mouse_proc: HOOKPROC = Some(mouse_proc);
     let kybrd_proc: HOOKPROC = Some(kybrd_proc);
@@ -279,6 +274,15 @@ fn start_routine(
             None,
         )
         .expect("CreateWindowExW");
+    }
+
+    // Creating the window also creates the message queue. Publishing the
+    // thread id before that lets the first PostThreadMessageW fail.
+    {
+        let (cnd, mtx) = &*ready;
+        let mut ready = mtx.lock().unwrap();
+        *ready = Some(unsafe { GetCurrentThreadId() });
+        cnd.notify_one();
     }
 
     /* run message loop */
@@ -345,8 +349,8 @@ fn check_client_activation(wparam: WPARAM, lparam: LPARAM) -> bool {
     /* next event is the first actual event */
     let ret = ACTIVE_CLIENT.get().is_some();
 
-    /* client already active, no need to check */
-    if ACTIVE_CLIENT.get().is_some() {
+    /* client already active or capture suspended, no need to check */
+    if ret || FAULT_TX.with_borrow(Option::is_none) {
         return ret;
     }
 
@@ -365,33 +369,26 @@ fn check_client_activation(wparam: WPARAM, lparam: LPARAM) -> bool {
         return ret;
     }
 
-    /* update active client and entry point */
-    ACTIVE_CLIENT.replace(Some(pos));
     let (entry_point, entry_ratio) = DISPLAYS.with_borrow(|(displays, _)| {
         let entry_point = display_util::clamp_to_display_bounds(displays, prev_pos, curr_pos);
         let ratio = display_util::edge_ratio(displays, pos, entry_point);
         (entry_point, ratio)
     });
-    ENTRY_POINT.replace(entry_point);
-
-    /* notify main thread */
-    log::debug!("ENTERED @ {prev_pos:?} -> {curr_pos:?}");
-    let active = ACTIVE_CLIENT.get().expect("active client");
-    blocking_send_event(
-        active,
+    if enqueue_event(
+        pos,
         CaptureEvent::Begin {
             ratio: Some(entry_ratio),
         },
-    );
+    ) {
+        ENTRY_POINT.set(entry_point);
+        ACTIVE_CLIENT.set(Some(pos));
+    }
 
     ret
 }
 
 unsafe extern "system" fn mouse_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let active = check_client_activation(wparam, lparam);
-
-    /* no client was active */
-    if !active {
+    if ncode < 0 || !check_client_activation(wparam, lparam) {
         return CallNextHookEx(None, ncode, wparam, lparam);
     }
 
@@ -405,9 +402,8 @@ unsafe extern "system" fn mouse_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
         return LRESULT(1);
     };
 
-    /* notify mainthread (drop events if sending too fast) */
-    if let Err(e) = try_send_event(pos, CaptureEvent::Input(Event::Pointer(pointer_event))) {
-        log::warn!("e: {e}");
+    if !enqueue_event(pos, CaptureEvent::Input(Event::Pointer(pointer_event))) {
+        return CallNextHookEx(None, ncode, wparam, lparam);
     }
 
     /* don't pass event to applications */
@@ -415,6 +411,9 @@ unsafe extern "system" fn mouse_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
 }
 
 unsafe extern "system" fn kybrd_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if ncode < 0 {
+        return CallNextHookEx(None, ncode, wparam, lparam);
+    }
     /* get active client if any */
     let Some(client) = ACTIVE_CLIENT.get() else {
         return CallNextHookEx(None, ncode, wparam, lparam);
@@ -425,8 +424,8 @@ unsafe extern "system" fn kybrd_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
         return LRESULT(1);
     };
 
-    if let Err(e) = try_send_event(client, CaptureEvent::Input(Event::Keyboard(key_event))) {
-        log::warn!("e: {e}");
+    if !enqueue_event(client, CaptureEvent::Input(Event::Keyboard(key_event))) {
+        return CallNextHookEx(None, ncode, wparam, lparam);
     }
 
     /* don't pass event to applications */
@@ -633,7 +632,36 @@ fn to_mouse_event(wparam: WPARAM, lparam: LPARAM) -> Option<PointerEvent> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_release_ratio, encode_release_ratio};
+    use super::*;
+
+    #[test]
+    fn saturated_hook_releases_local_input_and_reports_fault() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let (fault_tx, mut fault_rx) = oneshot::channel();
+        EVENT_TX.replace(Some(tx));
+        FAULT_TX.replace(Some(fault_tx));
+        let begin = CaptureEvent::Begin { ratio: None };
+        assert!(enqueue_event(Position::Left, begin));
+
+        ACTIVE_CLIENT.set(Some(Position::Left));
+        let motion = CaptureEvent::Input(Event::Pointer(PointerEvent::Motion {
+            time: 0,
+            dx: -1.0,
+            dy: 0.0,
+        }));
+        assert!(!enqueue_event(Position::Left, motion));
+        assert_eq!(ACTIVE_CLIENT.get(), None);
+        assert!(FAULT_TX.with_borrow(Option::is_none));
+        assert!(matches!(
+            fault_rx.try_recv(),
+            Ok(CaptureError::WindowsQueueFull)
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok((Position::Left, CaptureEvent::Begin { .. }))
+        ));
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn release_ratio_round_trips_through_lparam() {
