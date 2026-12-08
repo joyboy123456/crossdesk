@@ -61,6 +61,9 @@ pub enum CaptureError {
     #[cfg(target_os = "macos")]
     #[error("macOS event tap did not acknowledge local input release")]
     MacosReleaseTimedOut,
+    #[cfg(target_os = "macos")]
+    #[error("macOS capture was interrupted during a key or button transition")]
+    MacosCaptureInterrupted,
 }
 
 #[derive(Debug, Error)]
