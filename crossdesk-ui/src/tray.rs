@@ -45,6 +45,8 @@ impl TrayController {
             .with_icon(icon);
         #[cfg(target_os = "macos")]
         let builder = builder.with_icon_as_template(true);
+        #[cfg(windows)]
+        let builder = builder.with_menu_on_left_click(false);
         let tray = builder.build()?;
 
         Ok(Self {
