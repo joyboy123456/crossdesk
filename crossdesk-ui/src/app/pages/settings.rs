@@ -287,7 +287,7 @@ impl CrossDeskApp {
                 ui,
                 &mut autostart,
                 "开机自启动",
-                "登录 Windows 时自动在后台启动 CrossDesk",
+                "登录 Windows 时自动启动 CrossDesk",
             )
             .changed()
             {
