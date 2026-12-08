@@ -1,25 +1,22 @@
 //! Design tokens and shared painting helpers for both light and dark themes.
 //!
-//! The look: tinted "ink" surfaces instead of neutral greys, one signature
-//! indigo -> cyan gradient used sparingly (brand, primary actions, the active
-//! link), soft layered shadows for depth, and monospace for machine values
-//! (ports, addresses, fingerprints).
-
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+//! Styled after native macOS System Settings and Displays: calm neutral
+//! surfaces, hairline borders, flat Apple system colors, and monospace text
+//! for machine values (ports, addresses, fingerprints, timers).
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontFamily, FontId, Frame, Mesh, Pos2, Rect, RichText, Sense,
-    Shadow, Shape, Stroke, StrokeKind, Theme, Vec2,
+    self, Color32, CornerRadius, FontFamily, FontId, Frame, Pos2, Rect, RichText, Sense, Shadow,
+    Shape, Stroke, StrokeKind, Theme, Vec2,
 };
 
-pub const TITLE_SIZE: f32 = 26.0;
-pub const HEADING_SIZE: f32 = 16.0;
+pub const TITLE_SIZE: f32 = 24.0;
+pub const HEADING_SIZE: f32 = 15.5;
 pub const BODY_SIZE: f32 = 13.5;
 pub const CAPTION_SIZE: f32 = 11.0;
 
-pub const CARD_RADIUS: u8 = 14;
-pub const CANVAS_RADIUS: u8 = 18;
-pub const WIDGET_RADIUS: u8 = 10;
+pub const CARD_RADIUS: u8 = 10;
+pub const CANVAS_RADIUS: u8 = 12;
+pub const WIDGET_RADIUS: u8 = 7;
 
 /// Minimum height of a row inside a [`group_frame`].
 pub const ROW_HEIGHT: f32 = 40.0;
@@ -41,7 +38,6 @@ pub struct Palette {
     pub success: Color32,
     pub warning: Color32,
     pub danger: Color32,
-    pub glow: Color32,
     /// drop shadow under cards and dialogs
     pub shadow: Color32,
     /// 1px top-edge highlight that gives dark surfaces a lit bevel
@@ -61,47 +57,45 @@ impl Palette {
 
     pub fn dark() -> Self {
         Self {
-            bg: Color32::from_rgb(12, 13, 18),
-            bg_canvas: Color32::from_rgb(8, 9, 13),
-            surface: Color32::from_rgb(19, 21, 28),
-            surface_raised: Color32::from_rgb(26, 28, 38),
-            border: Color32::from_rgb(35, 38, 51),
-            border_strong: Color32::from_rgb(54, 58, 76),
-            text: Color32::from_rgb(236, 238, 245),
-            text_secondary: Color32::from_rgb(161, 167, 186),
-            text_muted: Color32::from_rgb(108, 115, 137),
-            accent: Color32::from_rgb(129, 140, 248),
-            accent_hot: Color32::from_rgb(34, 211, 238),
-            accent_soft: Color32::from_rgb(28, 30, 56),
-            success: Color32::from_rgb(52, 211, 153),
-            warning: Color32::from_rgb(251, 191, 36),
-            danger: Color32::from_rgb(248, 113, 113),
-            glow: Color32::from_rgb(129, 140, 248),
-            shadow: Color32::from_black_alpha(90),
-            highlight: Color32::from_white_alpha(9),
+            bg: Color32::from_rgb(30, 30, 32),
+            bg_canvas: Color32::from_rgb(23, 23, 25),
+            surface: Color32::from_rgb(39, 39, 42),
+            surface_raised: Color32::from_rgb(48, 48, 52),
+            border: Color32::from_rgb(56, 56, 60),
+            border_strong: Color32::from_rgb(76, 76, 82),
+            text: Color32::from_rgb(245, 245, 247),
+            text_secondary: Color32::from_rgb(174, 174, 178),
+            text_muted: Color32::from_rgb(142, 142, 147),
+            accent: Color32::from_rgb(10, 132, 255),
+            accent_hot: Color32::from_rgb(10, 132, 255),
+            accent_soft: Color32::from_rgb(31, 48, 69),
+            success: Color32::from_rgb(48, 209, 88),
+            warning: Color32::from_rgb(255, 159, 10),
+            danger: Color32::from_rgb(255, 69, 58),
+            shadow: Color32::from_black_alpha(44),
+            highlight: Color32::from_white_alpha(6),
             on_accent: Color32::WHITE,
         }
     }
 
     pub fn light() -> Self {
         Self {
-            bg: Color32::from_rgb(245, 246, 250),
-            bg_canvas: Color32::from_rgb(236, 238, 245),
+            bg: Color32::from_rgb(245, 245, 247),
+            bg_canvas: Color32::from_rgb(235, 235, 240),
             surface: Color32::WHITE,
-            surface_raised: Color32::WHITE,
-            border: Color32::from_rgb(225, 228, 238),
-            border_strong: Color32::from_rgb(203, 208, 222),
-            text: Color32::from_rgb(15, 18, 34),
-            text_secondary: Color32::from_rgb(72, 79, 104),
-            text_muted: Color32::from_rgb(120, 127, 150),
-            accent: Color32::from_rgb(79, 70, 229),
-            accent_hot: Color32::from_rgb(8, 145, 178),
-            accent_soft: Color32::from_rgb(238, 240, 255),
-            success: Color32::from_rgb(5, 150, 105),
-            warning: Color32::from_rgb(180, 83, 9),
-            danger: Color32::from_rgb(220, 38, 38),
-            glow: Color32::from_rgb(79, 70, 229),
-            shadow: Color32::from_rgba_premultiplied(22, 28, 60, 22),
+            surface_raised: Color32::from_rgb(250, 250, 252),
+            border: Color32::from_rgb(229, 229, 234),
+            border_strong: Color32::from_rgb(209, 209, 214),
+            text: Color32::from_rgb(29, 29, 31),
+            text_secondary: Color32::from_rgb(99, 99, 102),
+            text_muted: Color32::from_rgb(142, 142, 147),
+            accent: Color32::from_rgb(0, 122, 255),
+            accent_hot: Color32::from_rgb(0, 122, 255),
+            accent_soft: Color32::from_rgb(229, 241, 255),
+            success: Color32::from_rgb(52, 199, 89),
+            warning: Color32::from_rgb(255, 149, 0),
+            danger: Color32::from_rgb(255, 59, 48),
+            shadow: Color32::from_black_alpha(14),
             highlight: Color32::TRANSPARENT,
             on_accent: Color32::WHITE,
         }
@@ -126,7 +120,7 @@ pub fn heading_text(text: impl Into<String>) -> RichText {
 pub fn caption_text(text: impl Into<String>) -> RichText {
     RichText::new(text.into())
         .size(CAPTION_SIZE)
-        .extra_letter_spacing(1.4)
+        .extra_letter_spacing(0.2)
         .strong()
 }
 
@@ -148,8 +142,8 @@ pub fn section_label(ui: &mut egui::Ui, text: impl Into<String>) {
 
 fn soft_shadow(palette: Palette) -> Shadow {
     Shadow {
-        offset: [0, 2],
-        blur: 14,
+        offset: [0, 1],
+        blur: 6,
         spread: 0,
         color: palette.shadow,
     }
@@ -293,13 +287,11 @@ pub fn status_badge(ui: &mut egui::Ui, color: Color32, text: &str) -> egui::Resp
         rect,
         CornerRadius::same(255),
         color.gamma_multiply(0.10),
-        Stroke::new(1.0, color.gamma_multiply(0.24)),
+        Stroke::new(1.0, color.gamma_multiply(0.18)),
         StrokeKind::Inside,
     );
     let dot = Pos2::new(rect.left() + 11.0, rect.center().y);
-    ui.painter()
-        .circle_filled(dot, 4.5, color.gamma_multiply(0.22));
-    ui.painter().circle_filled(dot, 2.6, color);
+    ui.painter().circle_filled(dot, 2.8, color);
     let text_height = galley.size().y;
     ui.painter().galley(
         Pos2::new(rect.left() + 18.0, rect.center().y - text_height / 2.0),
@@ -321,24 +313,10 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Interpolation that stays correct for translucent (premultiplied) colors.
-fn lerp_premultiplied(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_premultiplied(
-        mix(a.r(), b.r()),
-        mix(a.g(), b.g()),
-        mix(a.b(), b.b()),
-        mix(a.a(), b.a()),
-    )
-}
-
 /// Drawn status dot replacing textual `●` markers.
 pub fn status_dot(ui: &mut egui::Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-    ui.painter()
-        .circle_filled(rect.center(), 5.0, color.gamma_multiply(0.22));
-    ui.painter().circle_filled(rect.center(), 2.8, color);
+    ui.painter().circle_filled(rect.center(), 3.0, color);
 }
 
 /// Dashed 1px outline used for empty screen slots on the layout canvas.
@@ -357,151 +335,9 @@ pub fn dashed_rect_stroke(painter: &egui::Painter, rect: Rect, stroke: Stroke) {
     }
 }
 
-/// Soft accent glow around a rect: layered strokes fading outwards.
-pub fn glow_stroke(painter: &egui::Painter, rect: Rect, radius: u8, color: Color32) {
-    for layer in 1..=5 {
-        let expand = layer as f32 * 2.0;
-        let alpha = 0.26 / (layer as f32).powf(1.6);
-        painter.rect_stroke(
-            rect.expand(expand),
-            CornerRadius::same(radius.saturating_add(layer as u8 * 2)),
-            Stroke::new(2.0, color.gamma_multiply(alpha)),
-            StrokeKind::Outside,
-        );
-    }
-}
-
-/// One stop of the signature gradient: `t = 0.0` is the indigo end,
-/// `t = 1.0` the cyan end.
+/// Accent tone helper used by avatar/fingerprint tints.
 pub fn accent_gradient_stop(palette: Palette, t: f32) -> Color32 {
     lerp_color(palette.accent, palette.accent_hot, t)
-}
-
-/// Outline of a rounded rect: `(point, outward normal)` pairs, clockwise
-/// from the top-left corner.
-fn rounded_outline(rect: Rect, radius: f32) -> Vec<(Pos2, Vec2)> {
-    const SEGMENTS: usize = 8;
-    let r = radius
-        .min(rect.width() / 2.0)
-        .min(rect.height() / 2.0)
-        .max(0.0);
-    let corners = [
-        (Pos2::new(rect.left() + r, rect.top() + r), PI),
-        (Pos2::new(rect.right() - r, rect.top() + r), PI + FRAC_PI_2),
-        (Pos2::new(rect.right() - r, rect.bottom() - r), 0.0),
-        (Pos2::new(rect.left() + r, rect.bottom() - r), FRAC_PI_2),
-    ];
-    let mut outline = Vec::with_capacity(corners.len() * (SEGMENTS + 1));
-    for (center, start) in corners {
-        for step in 0..=SEGMENTS {
-            let angle = start + FRAC_PI_2 * step as f32 / SEGMENTS as f32;
-            let normal = Vec2::angled(angle);
-            outline.push((center + normal * r, normal));
-        }
-    }
-    outline
-}
-
-/// Fill a rounded rect with a linear gradient from `from` to `to` along
-/// `direction` (non-negative components, e.g. `Vec2::X` or `Vec2::splat(1.)`),
-/// with a 1px feathered edge so it anti-aliases like egui's own shapes.
-pub fn gradient_rect(
-    painter: &egui::Painter,
-    rect: Rect,
-    radius: f32,
-    from: Color32,
-    to: Color32,
-    direction: Vec2,
-) {
-    painter.add(gradient_rect_shape(rect, radius, from, to, direction));
-}
-
-/// The shape behind [`gradient_rect`], for painting into a reserved slot.
-pub fn gradient_rect_shape(
-    rect: Rect,
-    radius: f32,
-    from: Color32,
-    to: Color32,
-    direction: Vec2,
-) -> Shape {
-    if rect.width() <= 0.0 || rect.height() <= 0.0 {
-        return Shape::Noop;
-    }
-    let span = rect.width() * direction.x.abs() + rect.height() * direction.y.abs();
-    let color_at = |pos: Pos2| {
-        let t = if span > 0.0 {
-            ((pos - rect.min).dot(direction) / span).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        lerp_premultiplied(from, to, t)
-    };
-
-    let outline = rounded_outline(rect, radius);
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(rect.center(), color_at(rect.center()));
-    for &(pos, normal) in &outline {
-        let inner = pos - normal * 0.5;
-        mesh.colored_vertex(inner, color_at(inner));
-        mesh.colored_vertex(pos + normal * 0.5, Color32::TRANSPARENT);
-    }
-    let count = outline.len() as u32;
-    for i in 0..count {
-        let j = (i + 1) % count;
-        let (inner_i, outer_i) = (1 + 2 * i, 2 + 2 * i);
-        let (inner_j, outer_j) = (1 + 2 * j, 2 + 2 * j);
-        mesh.add_triangle(0, inner_i, inner_j);
-        mesh.add_triangle(inner_i, outer_i, outer_j);
-        mesh.add_triangle(inner_i, outer_j, inner_j);
-    }
-    Shape::mesh(mesh)
-}
-
-/// A smooth radial falloff from `color` at `center` to transparent at
-/// `radius`. Unlike stacked translucent circles it shows no banding rings.
-pub fn radial_glow(painter: &egui::Painter, center: Pos2, radius: Vec2, color: Color32) {
-    const SEGMENTS: u32 = 48;
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(center, color);
-    // an inner ring keeps the falloff from looking like a cone
-    for step in 0..SEGMENTS {
-        let angle = TAU * step as f32 / SEGMENTS as f32;
-        let dir = Vec2::angled(angle);
-        mesh.colored_vertex(
-            center + Vec2::new(dir.x * radius.x, dir.y * radius.y) * 0.45,
-            color.gamma_multiply(0.45),
-        );
-        mesh.colored_vertex(
-            center + Vec2::new(dir.x * radius.x, dir.y * radius.y),
-            Color32::TRANSPARENT,
-        );
-    }
-    for i in 0..SEGMENTS {
-        let j = (i + 1) % SEGMENTS;
-        let (inner_i, outer_i) = (1 + 2 * i, 2 + 2 * i);
-        let (inner_j, outer_j) = (1 + 2 * j, 2 + 2 * j);
-        mesh.add_triangle(0, inner_i, inner_j);
-        mesh.add_triangle(inner_i, outer_i, outer_j);
-        mesh.add_triangle(inner_i, outer_j, inner_j);
-    }
-    painter.add(Shape::mesh(mesh));
-}
-
-/// Fine dot grid across a rect — the "engineering blueprint" texture that
-/// keeps large empty areas from feeling flat.
-pub fn dot_grid(painter: &egui::Painter, rect: Rect, color: Color32, spacing: f32) {
-    let clip = painter.clip_rect().intersect(rect);
-    let start_x = (clip.left() / spacing).ceil() * spacing;
-    let start_y = (clip.top() / spacing).ceil() * spacing;
-    let mut y = start_y;
-    while y < clip.bottom() {
-        let mut x = start_x;
-        while x < clip.right() {
-            painter.circle_filled(Pos2::new(x, y), 0.8, color);
-            x += spacing;
-        }
-        y += spacing;
-    }
 }
 
 pub fn configure_style(ctx: &egui::Context) {

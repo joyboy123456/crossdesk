@@ -316,13 +316,6 @@ impl CrossDeskApp {
             rect.y_range(),
             Stroke::new(1.0, palette.border),
         );
-        // a faint wash of the brand color behind the logo
-        theme::radial_glow(
-            ui.painter(),
-            rect.left_top() + Vec2::new(40.0, 30.0 + MACOS_TITLEBAR_INSET),
-            Vec2::new(170.0, 120.0),
-            palette.accent.gamma_multiply(0.07),
-        );
 
         let inner = egui::Rect::from_min_max(
             egui::Pos2::new(rect.left() + 14.0, rect.top() + 20.0 + MACOS_TITLEBAR_INSET),

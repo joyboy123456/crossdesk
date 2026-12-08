@@ -28,11 +28,9 @@ const CANVAS_HEIGHT: f32 = 320.0;
 /// How a link between the local screen and a peer is drawn.
 #[derive(Clone, Copy, PartialEq)]
 enum LinkState {
-    /// input is flowing over this link right now, in the session color;
-    /// `toward_peer` when this machine is the one driving
+    /// input is flowing over this link right now, in the session color
     Live {
         color: egui::Color32,
-        toward_peer: bool,
     },
     Online,
     Offline,
@@ -203,18 +201,6 @@ impl CrossDeskApp {
             CornerRadius::same(theme::CANVAS_RADIUS),
             palette.bg_canvas,
         );
-        theme::dot_grid(
-            &painter,
-            canvas.shrink(10.0),
-            palette.border_strong.gamma_multiply(0.45),
-            20.0,
-        );
-        theme::radial_glow(
-            &painter,
-            canvas.center(),
-            Vec2::new(canvas.width() * 0.42, canvas.height() * 0.62),
-            palette.accent.gamma_multiply(0.10),
-        );
         painter.rect_stroke(
             canvas,
             CornerRadius::same(theme::CANVAS_RADIUS),
@@ -366,27 +352,18 @@ impl CrossDeskApp {
         // Links from this machine to each peer, under the screens.
         let session = self.state.session();
         let session_color = session::session_color(palette, &session);
-        let mut animate = false;
         for (client, position, _, _, _, visual_rect, response) in &interactions {
             if response.dragged() {
                 continue;
             }
             let state = match session::peer_role(&session, client.handle) {
-                Some(role) => {
-                    animate = true;
-                    LinkState::Live {
-                        color: session_color,
-                        toward_peer: role == Role::Controlled,
-                    }
-                }
+                Some(_) => LinkState::Live {
+                    color: session_color,
+                },
                 None if client.state.alive => LinkState::Online,
                 None => LinkState::Offline,
             };
             paint_link(ui, &painter, center, *visual_rect, *position, state);
-        }
-        if animate {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(33));
         }
 
         paint_screen(
@@ -536,16 +513,14 @@ impl CrossDeskApp {
             );
             x += 11.0 + width + 14.0;
         }
-        // a live link, drawn the way it appears on the canvas
         painter.line_segment(
             [Pos2::new(x, y), Pos2::new(x + 18.0, y)],
             Stroke::new(2.0, palette.accent),
         );
-        painter.circle_filled(Pos2::new(x + 11.0, y), 2.2, palette.on_accent);
         painter.text(
             Pos2::new(x + 24.0, y),
             Align2::LEFT_CENTER,
-            "光点流向 = 控制方向",
+            "当前控制连接",
             FontId::proportional(theme::CAPTION_SIZE),
             palette.text_muted,
         );
@@ -746,23 +721,8 @@ fn paint_link(
         LinkState::Online => {
             painter.line_segment([start, end], Stroke::new(1.5, palette.border_strong));
         }
-        LinkState::Live { color, toward_peer } => {
-            // a soft wide halo under a bright core
-            painter.line_segment([start, end], Stroke::new(7.0, color.gamma_multiply(0.2)));
-            painter.line_segment([start, end], Stroke::new(2.5, color));
-            // packets travel from the controller to the controlled screen
-            let (from, to) = if toward_peer {
-                (start, end)
-            } else {
-                (end, start)
-            };
-            let time = ui.ctx().input(|input| input.time) as f32;
-            for index in 0..3 {
-                let t = (time * 0.9 + index as f32 / 3.0).fract();
-                let point = from + (to - from) * t;
-                let fade = (t * (1.0 - t) * 4.0).clamp(0.0, 1.0);
-                painter.circle_filled(point, 3.0, palette.on_accent.gamma_multiply(fade));
-            }
+        LinkState::Live { color } => {
+            painter.line_segment([start, end], Stroke::new(2.0, color));
         }
     }
     let end_color = match state {
