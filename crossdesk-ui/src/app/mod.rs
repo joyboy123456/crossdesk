@@ -548,15 +548,10 @@ impl CrossDeskApp {
             self.request_quit(ctx);
             return;
         }
-        if ctx.egui_wants_keyboard_input() {
-            return;
-        }
-        if ctx.input_mut(|input| input.consume_key(command_only, egui::Key::W)) {
-            if self.tray.as_ref().is_some_and(TrayController::is_active) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            } else {
-                self.request_quit(ctx);
-            }
+        if self.tray.as_ref().is_some_and(TrayController::is_active)
+            && ctx.input_mut(|input| input.consume_key(command_only, egui::Key::W))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             return;
         }
 
