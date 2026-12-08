@@ -519,6 +519,7 @@ impl CrossDeskApp {
             match action {
                 TrayAction::Open => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 TrayAction::Quit => self.request_quit(ctx),
