@@ -64,6 +64,10 @@ impl TrayController {
         self.status_item.set_text(label);
     }
 
+    pub fn is_active(&self) -> bool {
+        true
+    }
+
     pub fn poll(&self) -> Option<TrayAction> {
         let event = tray_icon::menu::MenuEvent::receiver().try_recv().ok()?;
         if event.id == self.open_id {
@@ -94,6 +98,10 @@ impl TrayController {
     }
 
     pub fn set_status(&self, _text: &str) {}
+
+    pub fn is_active(&self) -> bool {
+        false
+    }
 
     pub fn poll(&self) -> Option<TrayAction> {
         None
