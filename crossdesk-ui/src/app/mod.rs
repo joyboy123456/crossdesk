@@ -640,22 +640,32 @@ impl CrossDeskApp {
     fn windows_titlebar(&mut self, ui: &mut egui::Ui, window_rect: egui::Rect) {
         let ctx = ui.ctx().clone();
         let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+        let on_resize_border = !maximized && self.handle_windows_resize(&ctx, window_rect);
         let buttons_width = WINDOWS_CAPTION_BUTTON_WIDTH * 3.0;
         let caption_left = (window_rect.right() - buttons_width).max(window_rect.left());
+        let resize_inset = if maximized {
+            0.0
+        } else {
+            WINDOWS_RESIZE_BORDER
+        };
 
         let drag_rect = egui::Rect::from_min_max(
-            window_rect.left_top(),
+            egui::Pos2::new(
+                window_rect.left() + resize_inset,
+                window_rect.top() + resize_inset,
+            ),
             egui::Pos2::new(caption_left, window_rect.top() + WINDOWS_TITLEBAR_HEIGHT),
         );
-        if drag_rect.width() > 0.0 {
+        if drag_rect.width() > 0.0 && drag_rect.height() > 0.0 {
             let drag = ui.interact(
                 drag_rect,
                 Id::new("windows-titlebar-drag"),
                 Sense::click_and_drag(),
             );
-            if drag.double_clicked() {
+            if !on_resize_border && drag.double_clicked() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-            } else if drag.is_pointer_button_down_on()
+            } else if !on_resize_border
+                && drag.is_pointer_button_down_on()
                 && ctx.input(|input| input.pointer.primary_pressed())
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -696,7 +706,7 @@ impl CrossDeskApp {
             ],
             Stroke::new(1.0, min_color),
         );
-        if min_resp.clicked() {
+        if !on_resize_border && min_resp.clicked() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
 
@@ -756,7 +766,7 @@ impl CrossDeskApp {
                 egui::StrokeKind::Inside,
             );
         }
-        if max_resp.clicked() {
+        if !on_resize_border && max_resp.clicked() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
         }
 
@@ -793,7 +803,7 @@ impl CrossDeskApp {
             ],
             Stroke::new(1.1, close_color),
         );
-        if close_resp.clicked() {
+        if !on_resize_border && close_resp.clicked() {
             self.close_or_hide_window(&ctx, false);
         }
 
@@ -805,26 +815,16 @@ impl CrossDeskApp {
                 Stroke::new(1.0, palette.border_strong.gamma_multiply(0.75)),
                 egui::StrokeKind::Inside,
             );
-            self.handle_windows_resize(&ctx, window_rect, caption_left);
         }
     }
 
-    fn handle_windows_resize(
-        &self,
-        ctx: &egui::Context,
-        window_rect: egui::Rect,
-        caption_left: f32,
-    ) {
+    fn handle_windows_resize(&self, ctx: &egui::Context, window_rect: egui::Rect) -> bool {
         if self.has_open_modal() {
-            return;
+            return false;
         }
         let Some(pos) = ctx.input(|input| input.pointer.hover_pos()) else {
-            return;
+            return false;
         };
-        // Never steal clicks from the top-right caption buttons.
-        if pos.x >= caption_left && pos.y <= window_rect.top() + WINDOWS_TITLEBAR_HEIGHT {
-            return;
-        }
 
         let left = pos.x <= window_rect.left() + WINDOWS_RESIZE_BORDER;
         let right = pos.x >= window_rect.right() - WINDOWS_RESIZE_BORDER;
@@ -872,7 +872,9 @@ impl CrossDeskApp {
             if ctx.input(|input| input.pointer.primary_pressed()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
             }
+            return true;
         }
+        false
     }
 
     fn request_quit(&mut self, ctx: &egui::Context) {
