@@ -1,3 +1,4 @@
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TrayAction {
     Open,
@@ -35,7 +36,7 @@ impl TrayController {
         #[cfg(target_os = "macos")]
         let (pixels, icon_size) = (macos_template_pixels(), 44);
         #[cfg(not(target_os = "macos"))]
-        let (pixels, icon_size) = (tray_pixels(), 32);
+        let (pixels, icon_size) = (windows_tray_pixels(), 32);
 
         let icon = Icon::from_rgba(pixels, icon_size, icon_size).expect("valid tray icon pixels");
         let builder = TrayIconBuilder::new()
@@ -69,18 +70,44 @@ impl TrayController {
     }
 
     pub fn poll(&self) -> Option<TrayAction> {
-        let event = tray_icon::menu::MenuEvent::receiver().try_recv().ok()?;
-        if event.id == self.open_id {
-            Some(TrayAction::Open)
-        } else if event.id == self.quit_id {
-            Some(TrayAction::Quit)
-        } else {
-            None
+        if let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
+            if event.id == self.open_id {
+                return Some(TrayAction::Open);
+            }
+            if event.id == self.quit_id {
+                return Some(TrayAction::Quit);
+            }
         }
+
+        #[cfg(windows)]
+        {
+            use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+            let mut open = false;
+            while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+                if matches!(
+                    event,
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    }
+                ) {
+                    open = true;
+                }
+            }
+            if open {
+                return Some(TrayAction::Open);
+            }
+        }
+
+        None
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn format_status_menu_label(title: &str) -> String {
     match title.strip_prefix("CrossDesk · ") {
         Some(summary) if !summary.is_empty() => format!("状态：{summary}"),
@@ -108,7 +135,7 @@ impl TrayController {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos", test))]
 #[derive(Clone, Copy)]
 struct RoundedRect {
     cx: f32,
@@ -118,7 +145,7 @@ struct RoundedRect {
     radius: f32,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos", test))]
 impl RoundedRect {
     fn sdf(self, px: f32, py: f32) -> f32 {
         let qx = (px - self.cx).abs() - (self.hx - self.radius);
@@ -138,11 +165,9 @@ impl RoundedRect {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn macos_template_pixels() -> Vec<u8> {
-    const SIZE: usize = 44;
-    let mut pixels = vec![0u8; SIZE * SIZE * 4];
-
+/// Anti-aliased linked-displays glyph alpha in normalized 44x44 coordinates.
+#[cfg(any(windows, target_os = "macos", test))]
+fn linked_displays_alpha(px: f32, py: f32, stroke_half_width: f32) -> f32 {
     let left_screen = RoundedRect {
         cx: 11.5,
         cy: 19.5,
@@ -179,20 +204,27 @@ fn macos_template_pixels() -> Vec<u8> {
         radius: 1.0,
     };
 
+    left_screen
+        .stroke_alpha(px, py, stroke_half_width)
+        .max(right_screen.stroke_alpha(px, py, stroke_half_width))
+        .max(left_stand.fill_alpha(px, py))
+        .max(right_stand.fill_alpha(px, py))
+        .max(bridge.fill_alpha(px, py))
+        .clamp(0.0, 1.0)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_template_pixels() -> Vec<u8> {
+    const SIZE: usize = 44;
+    let mut pixels = vec![0u8; SIZE * SIZE * 4];
+
     // Two crisp linked displays in monochrome black+alpha so macOS renders
     // the template icon cleanly on both light and dark menu bars.
     for y in 0..SIZE {
         for x in 0..SIZE {
             let px = x as f32 + 0.5;
             let py = y as f32 + 0.5;
-
-            let alpha = left_screen
-                .stroke_alpha(px, py, 1.35)
-                .max(right_screen.stroke_alpha(px, py, 1.35))
-                .max(left_stand.fill_alpha(px, py))
-                .max(right_stand.fill_alpha(px, py))
-                .max(bridge.fill_alpha(px, py))
-                .clamp(0.0, 1.0);
+            let alpha = linked_displays_alpha(px, py, 1.35);
             if alpha > 0.0 {
                 let offset = (y * SIZE + x) * 4;
                 pixels[offset + 3] = (alpha * 255.0).round() as u8;
@@ -202,26 +234,65 @@ fn macos_template_pixels() -> Vec<u8> {
     pixels
 }
 
-#[cfg(windows)]
-fn tray_pixels() -> Vec<u8> {
-    let mut pixels = vec![0; 32 * 32 * 4];
-    paint_rect(&mut pixels, 3, 5, 19, 14, [37, 99, 235, 255]);
-    paint_rect(&mut pixels, 10, 13, 19, 14, [15, 23, 42, 255]);
-    paint_rect(&mut pixels, 12, 15, 15, 10, [248, 250, 252, 255]);
+/// Crisp anti-aliased blue rounded badge with white linked displays for
+/// Windows tray and taskbar icons (high contrast on both dark and light themes).
+#[cfg(any(windows, test))]
+fn windows_badge_pixels(size: usize) -> Vec<u8> {
+    let mut pixels = vec![0u8; size * size * 4];
+    let size_f = size as f32;
+    let badge = RoundedRect {
+        cx: size_f * 0.5,
+        cy: size_f * 0.5,
+        hx: size_f * 0.46,
+        hy: size_f * 0.46,
+        radius: size_f * 0.22,
+    };
+    // CrossDesk brand blue (#0A84FF) matching Palette::dark().accent.
+    const BG_R: f32 = 10.0;
+    const BG_G: f32 = 132.0;
+    const BG_B: f32 = 255.0;
+
+    // Map inner badge area into the 44x44 linked-displays coordinate space.
+    let glyph_scale = 44.0 / (size_f * 0.78);
+    let center = size_f * 0.5;
+
+    for y in 0..size {
+        for x in 0..size {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let bg_alpha = badge.fill_alpha(px, py);
+            if bg_alpha <= 0.0 {
+                continue;
+            }
+            let gx = (px - center) * glyph_scale + 22.0;
+            let gy = (py - center) * glyph_scale + 22.0;
+            let fg_alpha = linked_displays_alpha(gx, gy, 1.55);
+
+            let r = BG_R + (255.0 - BG_R) * fg_alpha;
+            let g = BG_G + (255.0 - BG_G) * fg_alpha;
+            let b = BG_B + (255.0 - BG_B) * fg_alpha;
+
+            let offset = (y * size + x) * 4;
+            pixels[offset] = r.round() as u8;
+            pixels[offset + 1] = g.round() as u8;
+            pixels[offset + 2] = b.round() as u8;
+            pixels[offset + 3] = (bg_alpha * 255.0).round() as u8;
+        }
+    }
     pixels
 }
 
-#[cfg(windows)]
-fn paint_rect(pixels: &mut [u8], x: usize, y: usize, width: usize, height: usize, color: [u8; 4]) {
-    for row in y..(y + height).min(32) {
-        for column in x..(x + width).min(32) {
-            let offset = (row * 32 + column) * 4;
-            pixels[offset..offset + 4].copy_from_slice(&color);
-        }
-    }
+#[cfg(any(windows, test))]
+pub(crate) fn windows_tray_pixels() -> Vec<u8> {
+    windows_badge_pixels(32)
 }
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(any(windows, test))]
+pub(crate) fn windows_app_icon_pixels() -> Vec<u8> {
+    windows_badge_pixels(64)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -234,7 +305,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn macos_template_icon_is_monochrome_retina_rgba() {
         let pixels = macos_template_pixels();
@@ -243,5 +313,28 @@ mod tests {
         assert!(remainder.is_empty());
         assert!(rgba.iter().all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0));
         assert!(rgba.iter().any(|px| px[3] > 200));
+    }
+
+    #[test]
+    fn windows_tray_and_app_icons_are_valid_rounded_rgba_badges() {
+        let tray = windows_tray_pixels();
+        assert_eq!(tray.len(), 32 * 32 * 4);
+        // Corner pixel should be transparent (rounded corners).
+        assert_eq!(tray[3], 0);
+        let (rgba, remainder) = tray.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        // Contains opaque brand-blue background and bright white glyph pixels.
+        assert!(
+            rgba.iter()
+                .any(|px| px[3] == 255 && px[2] > 240 && px[0] < 40)
+        );
+        assert!(
+            rgba.iter()
+                .any(|px| px[3] == 255 && px[0] > 220 && px[1] > 220 && px[2] > 220)
+        );
+
+        let app_icon = windows_app_icon_pixels();
+        assert_eq!(app_icon.len(), 64 * 64 * 4);
+        assert_eq!(app_icon[3], 0);
     }
 }

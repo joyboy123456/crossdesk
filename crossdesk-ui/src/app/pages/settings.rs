@@ -9,6 +9,8 @@ use crate::theme;
 
 #[cfg(target_os = "macos")]
 use crate::macos_privacy;
+#[cfg(windows)]
+use crate::windows_system;
 
 impl CrossDeskApp {
     pub(crate) fn settings_page(&mut self, ui: &mut egui::Ui) {
@@ -96,6 +98,8 @@ impl CrossDeskApp {
 
         #[cfg(target_os = "macos")]
         self.macos_permissions_section(ui);
+        #[cfg(windows)]
+        self.windows_system_section(ui);
 
         theme::section_label(ui, "运行状态");
         theme::full_card(ui, theme::group_frame(ui), |ui| {
@@ -265,6 +269,84 @@ impl CrossDeskApp {
                     );
                 },
             );
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn windows_system_section(&mut self, ui: &mut egui::Ui) {
+        let palette = theme::palette(ui);
+        theme::section_label(ui, "Windows 集成");
+
+        let mut autostart = self.windows_autostart;
+        let mut autostart_changed = false;
+        let mut open_firewall = false;
+        let elevated = self.windows_elevated;
+
+        theme::full_card(ui, theme::group_frame(ui), |ui| {
+            if toggle_row(
+                ui,
+                &mut autostart,
+                "开机自启动",
+                "登录 Windows 时自动在后台启动 CrossDesk",
+            )
+            .changed()
+            {
+                autostart_changed = true;
+            }
+            theme::group_divider(ui);
+            theme::group_row(
+                ui,
+                "Windows 防火墙",
+                Some("请确保防火墙已放行本机监听端口和局域网发现端口（UDP 4243）"),
+                |ui| {
+                    if secondary_button(ui, "打开防火墙设置").clicked() {
+                        open_firewall = true;
+                    }
+                },
+            );
+            theme::group_divider(ui);
+            theme::group_row(
+                ui,
+                "运行权限",
+                Some("跨屏控制以管理员身份运行的窗口时，需要以管理员权限启动本程序"),
+                |ui| {
+                    theme::status_badge(
+                        ui,
+                        if elevated {
+                            palette.success
+                        } else {
+                            palette.text_muted
+                        },
+                        if elevated {
+                            "管理员"
+                        } else {
+                            "标准用户"
+                        },
+                    );
+                },
+            );
+        });
+
+        if autostart_changed {
+            match windows_system::set_autostart_enabled(autostart) {
+                Ok(()) => {
+                    self.windows_autostart = autostart;
+                    self.show_notice(
+                        if autostart {
+                            "已开启开机自启动"
+                        } else {
+                            "已关闭开机自启动"
+                        },
+                        false,
+                    );
+                }
+                Err(error) => {
+                    self.show_notice(error, true);
+                }
+            }
+        }
+        if open_firewall {
+            windows_system::open_firewall_settings();
         }
     }
 }
