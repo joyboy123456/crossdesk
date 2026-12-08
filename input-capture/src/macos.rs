@@ -723,6 +723,14 @@ fn create_event_tap<'a>(
                                    cg_ev: &CGEvent| {
         log::trace!("Got event from tap: {event_type:?}");
         let Ok(mut state) = client_state.try_lock() else {
+            // Quartz has already disabled the tap. Let the service tear it
+            // down even if the producer currently owns the capture state.
+            if matches!(
+                event_type,
+                CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
+            ) {
+                let _ = fault_tx.send(CaptureError::EventTapDisabled);
+            }
             return CallbackResult::Keep;
         };
         if event_tx.is_closed() {
