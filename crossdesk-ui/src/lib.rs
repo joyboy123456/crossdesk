@@ -17,11 +17,20 @@ pub enum UiError {
 }
 
 pub fn run(local_commit: [u8; 8], owns_service: bool) -> Result<(), UiError> {
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("CrossDesk")
+        .with_inner_size([960.0, 680.0])
+        .with_min_inner_size([760.0, 560.0]);
+
+    #[cfg(target_os = "macos")]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_title_shown(false)
+        .with_titlebar_shown(false)
+        .with_titlebar_buttons_shown(true);
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("CrossDesk")
-            .with_inner_size([960.0, 680.0])
-            .with_min_inner_size([760.0, 560.0]),
+        viewport,
         ..Default::default()
     };
 

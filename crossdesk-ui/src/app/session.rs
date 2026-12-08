@@ -286,7 +286,7 @@ impl CrossDeskApp {
                     if danger_button(ui, Some("unplug"), "立即断开").clicked() {
                         disconnect = true;
                     }
-                    ui.vertical(|ui| {
+                    ui.with_layout(Layout::top_down(Align::Max), |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(
                             RichText::new("已持续")

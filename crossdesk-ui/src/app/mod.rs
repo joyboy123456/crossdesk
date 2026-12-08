@@ -36,6 +36,12 @@ use crate::{
 };
 
 const SIDEBAR_WIDTH: f32 = 216.0;
+/// Space reserved at the top of the window for the native macOS traffic lights
+/// when full-size content view is enabled.
+#[cfg(target_os = "macos")]
+const MACOS_TITLEBAR_INSET: f32 = 28.0;
+#[cfg(not(target_os = "macos"))]
+const MACOS_TITLEBAR_INSET: f32 = 0.0;
 /// caption size for the densest sidebar text
 const CAPTION_SIZE_SMALL: f32 = 10.5;
 const THEME_STORAGE_KEY: &str = "crossdesk_theme";
@@ -44,7 +50,7 @@ use dialogs::{Editor, Notice, PendingPosition, ScanDialog};
 use fonts::install_fonts;
 use widgets::nav_item;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Page {
     Devices,
     Authorization,
@@ -179,6 +185,16 @@ impl CrossDeskApp {
         let mut app = Self::from_parts(cc, *b"test0000", false, Bridge::for_test(), None);
         app.connected = true;
         app.connection_detail = "后台服务已连接".into();
+        #[cfg(target_os = "macos")]
+        {
+            let granted = PermissionState {
+                accessibility: true,
+                input_monitoring: true,
+                post_events: true,
+            };
+            app.macos_permissions = granted;
+            app.initial_macos_permissions = granted;
+        }
         app
     }
 
@@ -303,12 +319,15 @@ impl CrossDeskApp {
         // a faint wash of the brand color behind the logo
         theme::radial_glow(
             ui.painter(),
-            rect.left_top() + Vec2::new(40.0, 30.0),
+            rect.left_top() + Vec2::new(40.0, 30.0 + MACOS_TITLEBAR_INSET),
             Vec2::new(170.0, 120.0),
             palette.accent.gamma_multiply(0.07),
         );
 
-        let inner = rect.shrink2(Vec2::new(14.0, 20.0));
+        let inner = egui::Rect::from_min_max(
+            egui::Pos2::new(rect.left() + 14.0, rect.top() + 20.0 + MACOS_TITLEBAR_INSET),
+            egui::Pos2::new(rect.right() - 14.0, rect.bottom() - 20.0),
+        );
         let mut nav = ui.new_child(
             UiBuilder::new()
                 .max_rect(inner)
@@ -342,6 +361,7 @@ impl CrossDeskApp {
         nav.add_space(4.0);
 
         let pending = self.state.pending_authorizations.len();
+        let settings_badge = self.macos_settings_badge();
         for (page, icon_name, label, badge) in [
             (
                 Page::Devices,
@@ -355,7 +375,7 @@ impl CrossDeskApp {
                 "授权",
                 Some((pending, true)),
             ),
-            (Page::Settings, "settings-2", "设置", None),
+            (Page::Settings, "settings-2", "设置", settings_badge),
         ] {
             if nav_item(&mut nav, self.page, page, icon_name, label, badge) {
                 self.page = page;
@@ -477,6 +497,8 @@ impl CrossDeskApp {
         #[cfg(target_os = "macos")]
         self.poll_macos_permissions(ctx);
 
+        self.handle_shortcuts(ctx);
+
         if let Some(action) = self.tray.as_ref().and_then(TrayController::poll) {
             match action {
                 TrayAction::Open => {
@@ -494,6 +516,102 @@ impl CrossDeskApp {
             } else {
                 self.request_quit(ctx);
             }
+        }
+    }
+
+    fn macos_settings_badge(&self) -> Option<(usize, bool)> {
+        #[cfg(target_os = "macos")]
+        {
+            if self.macos_restart_required {
+                return Some((1, true));
+            }
+            let missing = usize::from(!self.macos_permissions.accessibility)
+                + usize::from(!self.macos_permissions.input_monitoring);
+            if missing > 0 {
+                return Some((missing, true));
+            }
+        }
+        None
+    }
+
+    fn has_open_modal(&self) -> bool {
+        self.scan.is_some() || self.editor.is_some() || self.delete_confirmation.is_some()
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if self.delete_confirmation.is_some() {
+                self.delete_confirmation = None;
+            } else if self.editor.is_some() {
+                self.editor = None;
+            } else if self.scan.is_some() {
+                self.scan = None;
+            }
+            return;
+        }
+
+        let command_only = egui::Modifiers::COMMAND;
+        if ctx.input_mut(|input| input.consume_key(command_only, egui::Key::Q)) {
+            self.request_quit(ctx);
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(command_only, egui::Key::W)) {
+            if self.tray.is_some() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            } else {
+                self.request_quit(ctx);
+            }
+            return;
+        }
+
+        if self.has_open_modal() {
+            return;
+        }
+
+        if ctx.input_mut(|input| input.consume_key(command_only, egui::Key::Num1)) {
+            self.page = Page::Devices;
+        } else if ctx.input_mut(|input| input.consume_key(command_only, egui::Key::Num2)) {
+            self.page = Page::Authorization;
+        } else if ctx.input_mut(|input| input.consume_key(command_only, egui::Key::Num3))
+            || ctx.input_mut(|input| input.consume_key(command_only, egui::Key::Comma))
+        {
+            self.page = Page::Settings;
+        } else if ctx.input_mut(|input| input.consume_key(command_only, egui::Key::N)) {
+            self.page = Page::Devices;
+            self.open_scanner(ctx);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_titlebar_drag_strip(ui: &mut egui::Ui, window_rect: egui::Rect) {
+        // Reserve x < 78.0 for the native macOS traffic-light buttons.
+        let drag_rect = egui::Rect::from_min_max(
+            egui::Pos2::new(
+                (window_rect.left() + 78.0).min(window_rect.right()),
+                window_rect.top(),
+            ),
+            egui::Pos2::new(
+                window_rect.right(),
+                window_rect.top() + MACOS_TITLEBAR_INSET,
+            ),
+        );
+        if drag_rect.width() <= 0.0 {
+            return;
+        }
+        let response = ui.interact(
+            drag_rect,
+            Id::new("macos-titlebar-drag"),
+            Sense::click_and_drag(),
+        );
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if response.double_clicked() {
+            let maximized = ui
+                .ctx()
+                .input(|input| input.viewport().maximized.unwrap_or(false));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
         }
     }
 
@@ -555,19 +673,25 @@ impl eframe::App for CrossDeskApp {
         let palette = theme::palette(ui);
         // Since egui 0.35 a Frame hugs its content instead of filling the
         // available space, so the window background must be painted explicitly.
-        ui.painter().rect_filled(
-            ui.available_rect_before_wrap(),
-            CornerRadius::ZERO,
-            palette.bg,
-        );
+        let window_rect = ui.available_rect_before_wrap();
+        ui.painter()
+            .rect_filled(window_rect, CornerRadius::ZERO, palette.bg);
         Frame::central_panel(ui.style()).show(ui, |ui| {
+            #[cfg(target_os = "macos")]
+            Self::macos_titlebar_drag_strip(ui, window_rect);
+
             let height = ui.available_height();
             ui.horizontal(|ui| {
                 self.side_nav(ui, height);
 
-                let content_rect = ui
-                    .available_rect_before_wrap()
-                    .shrink2(Vec2::new(12.0, 18.0));
+                let available = ui.available_rect_before_wrap();
+                let content_rect = egui::Rect::from_min_max(
+                    egui::Pos2::new(
+                        available.left() + 12.0,
+                        available.top() + 18.0 + (MACOS_TITLEBAR_INSET * 0.35),
+                    ),
+                    egui::Pos2::new(available.right() - 12.0, available.bottom() - 18.0),
+                );
                 let mut content = ui.new_child(
                     UiBuilder::new()
                         .max_rect(content_rect)

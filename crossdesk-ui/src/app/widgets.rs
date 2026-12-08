@@ -712,11 +712,20 @@ pub(crate) fn paint_screen(
     } else {
         palette.text_secondary
     };
-    painter.text(
-        Pos2::new(content_rect.center().x, rect.center().y - 7.0),
-        Align2::CENTER_CENTER,
+    let max_name_width = (content_rect.width() - 8.0).max(24.0);
+    let name_galley = layout_truncated_single_line(
+        painter,
         screen.name,
         FontId::proportional(14.0),
+        name_color,
+        max_name_width,
+    );
+    painter.galley(
+        Pos2::new(
+            content_rect.center().x - name_galley.size().x / 2.0,
+            rect.center().y - 7.0 - name_galley.size().y / 2.0,
+        ),
+        name_galley,
         name_color,
     );
     let caption = if screen.local {
@@ -766,6 +775,26 @@ pub(crate) fn paint_screen(
     if let Some((role, color)) = screen.role {
         paint_role_tag(painter, rect, role, color, palette);
     }
+}
+
+fn layout_truncated_single_line(
+    painter: &egui::Painter,
+    text: &str,
+    font_id: FontId,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat::simple(font_id, color),
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
 }
 
 /// "控制端" / "被控端" tab sitting on a screen's top edge.

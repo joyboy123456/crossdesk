@@ -9,9 +9,13 @@ use eframe::egui::{
 use lan_mouse_ipc::{FrontendRequest, Position};
 
 use crate::app::CrossDeskApp;
+#[cfg(target_os = "macos")]
+use crate::app::Page;
 use crate::app::dialogs::{Editor, PendingPosition};
 use crate::app::geometry::{position_occupied, screen_layout_geometry, screen_slot_at};
 use crate::app::session::{self, Role};
+#[cfg(target_os = "macos")]
+use crate::app::widgets::secondary_button;
 use crate::app::widgets::{
     ScreenPresentation, icon_button, icon_glyph, icon_tile, paint_screen, primary_button,
     toggle_switch,
@@ -36,6 +40,9 @@ enum LinkState {
 
 impl CrossDeskApp {
     pub(crate) fn devices_page(&mut self, ui: &mut egui::Ui) {
+        #[cfg(target_os = "macos")]
+        self.macos_permission_banner(ui);
+
         self.screen_layout(ui);
         ui.add_space(8.0);
 
@@ -58,6 +65,100 @@ impl CrossDeskApp {
                 self.device_row(ui, &client);
                 ui.add_space(8.0);
             }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_permission_banner(&mut self, ui: &mut egui::Ui) {
+        let missing_accessibility = !self.macos_permissions.accessibility;
+        let missing_input = !self.macos_permissions.input_monitoring;
+        if !self.macos_restart_required && !missing_accessibility && !missing_input {
+            return;
+        }
+
+        let palette = theme::palette(ui);
+        let frame = theme::card_frame(ui)
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .fill(theme::lerp_color(palette.surface, palette.warning, 0.10))
+            .stroke(Stroke::new(1.0, palette.warning.gamma_multiply(0.55)));
+
+        let mut open_accessibility = false;
+        let mut open_input = false;
+        let mut open_settings = false;
+        let mut relaunch = false;
+
+        theme::full_card(ui, frame, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                if self.macos_restart_required {
+                    icon_tile(ui, "refresh-cw", 36.0, palette.warning, false);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            RichText::new("系统权限已授予，重启后生效")
+                                .size(14.0)
+                                .strong()
+                                .color(palette.text),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "请重启 CrossDesk 以应用新的 macOS 辅助功能/输入监控权限",
+                            )
+                            .size(theme::CAPTION_SIZE + 1.0)
+                            .color(palette.text_secondary),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        relaunch = primary_button(ui, Some("refresh-cw"), "重启应用").clicked();
+                    });
+                } else {
+                    let missing_detail = match (missing_accessibility, missing_input) {
+                        (true, true) => "请开启「辅助功能」和「输入监控」，否则无法跨屏控制",
+                        (true, false) => "请开启「辅助功能」，否则无法发送键鼠控制事件",
+                        (false, true) => "请开启「输入监控」，否则无法监听边缘切换",
+                        (false, false) => unreachable!(),
+                    };
+                    icon_tile(ui, "shield-alert", 36.0, palette.warning, false);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            RichText::new("需要授予 macOS 系统权限")
+                                .size(14.0)
+                                .strong()
+                                .color(palette.text),
+                        );
+                        ui.label(
+                            RichText::new(missing_detail)
+                                .size(theme::CAPTION_SIZE + 1.0)
+                                .color(palette.text_secondary),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        open_settings = secondary_button(ui, "前往设置").clicked();
+                        if missing_input {
+                            open_input = secondary_button(ui, "输入监控").clicked();
+                        }
+                        if missing_accessibility {
+                            open_accessibility = secondary_button(ui, "辅助功能").clicked();
+                        }
+                    });
+                }
+            });
+        });
+        ui.add_space(12.0);
+
+        if open_accessibility {
+            crate::macos_privacy::open_accessibility_settings();
+        }
+        if open_input {
+            crate::macos_privacy::open_input_monitoring_settings();
+        }
+        if open_settings {
+            self.page = Page::Settings;
+        }
+        if relaunch {
+            crate::macos_privacy::relaunch_bundle();
         }
     }
 
