@@ -157,6 +157,7 @@ impl CrossDeskApp {
         }
         if relaunch {
             crate::macos_privacy::relaunch_bundle();
+            self.request_quit(ui.ctx());
         }
     }
 
