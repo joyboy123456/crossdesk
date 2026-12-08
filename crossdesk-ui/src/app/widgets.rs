@@ -43,26 +43,7 @@ pub(crate) fn nav_item(
     }
     if t > 0.01 {
         ui.painter()
-            .rect_filled(rect, radius, palette.surface_raised.gamma_multiply(t));
-        ui.painter().rect_stroke(
-            rect,
-            radius,
-            Stroke::new(1.0, palette.border.gamma_multiply(t)),
-            StrokeKind::Inside,
-        );
-        // Gradient selection bar on the leading edge.
-        let bar = Rect::from_center_size(
-            Pos2::new(rect.left() + 1.5, rect.center().y),
-            Vec2::new(3.0, 18.0 * t),
-        );
-        theme::gradient_rect(
-            ui.painter(),
-            bar,
-            1.5,
-            palette.accent,
-            palette.accent_hot,
-            Vec2::Y,
-        );
+            .rect_filled(rect, radius, palette.accent_soft.gamma_multiply(t));
     }
 
     let emphasized = t > 0.5 || response.hovered();
@@ -106,14 +87,8 @@ pub(crate) fn nav_item(
             Vec2::new((galley.size().x + 12.0).max(20.0), 18.0),
         );
         if urgent {
-            theme::gradient_rect(
-                ui.painter(),
-                pill,
-                9.0,
-                palette.accent,
-                palette.accent_hot,
-                Vec2::X,
-            );
+            ui.painter()
+                .rect_filled(pill, CornerRadius::same(9), palette.danger);
         } else {
             ui.painter()
                 .rect_filled(pill, CornerRadius::same(9), palette.border);
@@ -141,20 +116,14 @@ pub(crate) fn icon_tile(
     let (tile, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let radius = (size * 0.3).round();
     if solid {
-        // the brand color runs the full signature gradient; any other color
-        // keeps its own hue and only leans towards cyan
-        let end = if color == palette.accent {
-            palette.accent_hot
-        } else {
-            theme::lerp_color(color, palette.accent_hot, 0.35)
-        };
-        theme::gradient_rect(ui.painter(), tile, radius, color, end, Vec2::splat(1.0));
+        ui.painter()
+            .rect_filled(tile, CornerRadius::same(radius as u8), color);
     } else {
         ui.painter().rect(
             tile,
             CornerRadius::same(radius as u8),
             color.gamma_multiply(0.12),
-            Stroke::new(1.0, color.gamma_multiply(0.26)),
+            Stroke::new(1.0, color.gamma_multiply(0.20)),
             StrokeKind::Inside,
         );
     }
@@ -221,34 +190,12 @@ fn button_with_fill(
         0.12,
     );
     let pressed = response.is_pointer_button_down_on();
-    let radius = theme::WIDGET_RADIUS as f32;
-    match solid {
-        Some(color) => {
-            ui.painter().rect_filled(
-                rect,
-                CornerRadius::same(theme::WIDGET_RADIUS),
-                theme::lerp_color(color, Color32::WHITE, 0.08 * hover_t),
-            );
-        }
-        None => {
-            if hover_t > 0.01 {
-                theme::glow_stroke(
-                    ui.painter(),
-                    rect,
-                    theme::WIDGET_RADIUS,
-                    palette.glow.gamma_multiply(0.7 * hover_t),
-                );
-            }
-            theme::gradient_rect(
-                ui.painter(),
-                rect,
-                radius,
-                theme::lerp_color(palette.accent, Color32::WHITE, 0.08 * hover_t),
-                palette.accent_hot,
-                Vec2::new(1.0, 0.4),
-            );
-        }
-    }
+    let base_color = solid.unwrap_or(palette.accent);
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(theme::WIDGET_RADIUS),
+        theme::lerp_color(base_color, Color32::WHITE, 0.08 * hover_t),
+    );
     if pressed {
         ui.painter().rect_filled(
             rect,
@@ -291,13 +238,10 @@ fn paint_switch(ui: &egui::Ui, rect: Rect, on: bool, id: Id) {
     let t = ui.ctx().animate_bool_with_time(id, on, 0.14);
     let track = Rect::from_center_size(rect.center(), Vec2::new(34.0, 20.0));
     if t > 0.01 {
-        theme::gradient_rect(
-            ui.painter(),
+        ui.painter().rect_filled(
             track,
-            10.0,
+            CornerRadius::same(10),
             palette.accent.gamma_multiply(t),
-            palette.accent_hot.gamma_multiply(t),
-            Vec2::X,
         );
     }
     if t < 0.99 {
@@ -583,97 +527,38 @@ pub(crate) fn paint_screen(
             Color32::from_black_alpha(60),
         );
     }
-    let time = ui.ctx().input(|input| input.time) as f32;
-    let pulse = 0.5 + 0.5 * (time * 2.4).sin();
-    match screen.role {
-        // the driven screen breathes, so it is found at a glance
-        Some((Role::Controlled, color)) => theme::glow_stroke(
-            painter,
-            rect.expand(1.0),
-            radius,
-            color.gamma_multiply(0.55 + 0.45 * pulse),
-        ),
-        Some((Role::Controller, color)) => {
-            theme::glow_stroke(painter, rect, radius, color.gamma_multiply(0.45));
-        }
-        None if screen.selected || screen.dragging => {
-            theme::glow_stroke(painter, rect, radius, palette.glow);
-        }
-        None => {}
-    }
+    let surface_fill = if let Some((Role::Controlled, color)) = screen.role {
+        theme::lerp_color(palette.surface, color, 0.12)
+    } else if screen.local {
+        theme::lerp_color(palette.surface, palette.accent, 0.09)
+    } else if screen.online {
+        palette.surface
+    } else {
+        theme::lerp_color(palette.bg_canvas, palette.surface, 0.65)
+    };
+    let border_width = if screen.role.is_some() || screen.selected || screen.dragging {
+        1.75
+    } else {
+        1.0
+    };
+    let border_color = if let Some((_, color)) = screen.role {
+        color
+    } else if screen.dragging || screen.selected {
+        palette.accent
+    } else if screen.pending {
+        palette.warning
+    } else if screen.local {
+        palette.accent.gamma_multiply(0.55)
+    } else {
+        palette.border_strong
+    };
 
-    // bezel
     painter.rect(
         rect,
         CornerRadius::same(radius),
-        palette.surface_raised,
-        Stroke::new(
-            if screen.role.is_some() {
-                2.0
-            } else if screen.selected || screen.dragging {
-                1.5
-            } else {
-                1.0
-            },
-            if let Some((_, color)) = screen.role {
-                color
-            } else if screen.dragging || screen.selected {
-                palette.accent
-            } else if screen.pending {
-                palette.warning
-            } else {
-                palette.border_strong
-            },
-        ),
+        surface_fill,
+        Stroke::new(border_width, border_color),
         StrokeKind::Inside,
-    );
-
-    // display
-    let display = rect.shrink(5.0);
-    let display_radius = (radius - 5) as f32;
-    painter.rect_filled(display, CornerRadius::same(radius - 5), palette.bg_canvas);
-    // the driven display lights up in the session color instead of its
-    // usual wallpaper, so the two never blend into a muddy mix
-    let (from, to) = if let Some((Role::Controlled, color)) = screen.role {
-        (color.gamma_multiply(0.40), color.gamma_multiply(0.12))
-    } else if screen.local {
-        (
-            palette.accent.gamma_multiply(0.42),
-            palette.accent_hot.gamma_multiply(0.26),
-        )
-    } else if screen.online {
-        (
-            palette.accent_hot.gamma_multiply(0.20),
-            palette.accent.gamma_multiply(0.12),
-        )
-    } else {
-        (
-            palette.text_muted.gamma_multiply(0.10),
-            palette.text_muted.gamma_multiply(0.03),
-        )
-    };
-    theme::gradient_rect(
-        painter,
-        display,
-        display_radius,
-        from,
-        to,
-        Vec2::new(1.0, 0.8),
-    );
-    // glassy sheen across the top half
-    theme::gradient_rect(
-        painter,
-        Rect::from_min_max(display.min, Pos2::new(display.right(), display.center().y)),
-        display_radius,
-        Color32::from_white_alpha(10),
-        Color32::TRANSPARENT,
-        Vec2::Y,
-    );
-    // camera notch
-    painter.circle_filled(
-        Pos2::new(rect.center().x, rect.top() + 2.5),
-        1.3,
-        palette.border_strong,
     );
 
     if !screen.local {
@@ -712,11 +597,20 @@ pub(crate) fn paint_screen(
     } else {
         palette.text_secondary
     };
-    painter.text(
-        Pos2::new(content_rect.center().x, rect.center().y - 7.0),
-        Align2::CENTER_CENTER,
+    let max_name_width = (content_rect.width() - 8.0).max(24.0);
+    let name_galley = layout_truncated_single_line(
+        painter,
         screen.name,
         FontId::proportional(14.0),
+        name_color,
+        max_name_width,
+    );
+    painter.galley(
+        Pos2::new(
+            content_rect.center().x - name_galley.size().x / 2.0,
+            rect.center().y - 7.0 - name_galley.size().y / 2.0,
+        ),
+        name_galley,
         name_color,
     );
     let caption = if screen.local {
@@ -759,13 +653,32 @@ pub(crate) fn paint_screen(
         } else {
             palette.warning
         };
-        painter.circle_filled(dot_center, 5.5, color.gamma_multiply(0.22));
-        painter.circle_filled(dot_center, 3.0, color);
+        painter.circle_filled(dot_center, 3.2, color);
     }
 
     if let Some((role, color)) = screen.role {
         paint_role_tag(painter, rect, role, color, palette);
     }
+}
+
+fn layout_truncated_single_line(
+    painter: &egui::Painter,
+    text: &str,
+    font_id: FontId,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat::simple(font_id, color),
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
 }
 
 /// "控制端" / "被控端" tab sitting on a screen's top edge.

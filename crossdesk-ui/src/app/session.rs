@@ -84,10 +84,6 @@ fn format_elapsed(elapsed: Duration) -> String {
     }
 }
 
-/// Repaint cadence while a session animates: smooth enough for the flowing
-/// signal, cheap enough not to compete with the input pipeline for CPU.
-const LIVE_FRAME: Duration = Duration::from_millis(33);
-
 /// Shorten `text` with an ellipsis until it fits `max_width`.
 fn fit_text(painter: &egui::Painter, text: &str, font: FontId, max_width: f32) -> String {
     let fits = |candidate: &str| {
@@ -253,25 +249,21 @@ impl CrossDeskApp {
             Session::Idle | Session::Switching => return,
         };
         let elapsed = format_elapsed(self.session_elapsed());
-        let time = ui.ctx().input(|input| input.time) as f32;
-        let pulse = 0.5 + 0.5 * (time * 2.4).sin();
 
         let mut disconnect = false;
         let frame = theme::card_frame(ui)
             .inner_margin(egui::Margin::symmetric(16, 14))
-            .stroke(Stroke::new(1.5, color.gamma_multiply(0.75)));
-        let response = theme::full_card(ui, frame, |ui| {
-            // a wash of the session color behind everything in the card
-            let wash = ui.painter().add(Shape::Noop);
-
+            .fill(theme::lerp_color(palette.surface, color, 0.06))
+            .stroke(Stroke::new(1.0, color.gamma_multiply(0.35)));
+        theme::full_card(ui, frame, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                live_pill(ui, status, color, pulse);
+                live_pill(ui, status, color);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(
                         RichText::new(&headline)
-                            .size(16.0)
+                            .size(15.5)
                             .strong()
                             .color(palette.text),
                     );
@@ -286,7 +278,7 @@ impl CrossDeskApp {
                     if danger_button(ui, Some("unplug"), "立即断开").clicked() {
                         disconnect = true;
                     }
-                    ui.vertical(|ui| {
+                    ui.with_layout(Layout::top_down(Align::Max), |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(
                             RichText::new("已持续")
@@ -300,28 +292,10 @@ impl CrossDeskApp {
             ui.add_space(12.0);
 
             let width = ui.available_width();
-            let (flow, _) = ui.allocate_exact_size(Vec2::new(width, 66.0), Sense::hover());
-            paint_flow(ui, flow, &controller, &controlled, color, time, pulse);
-
-            let card = ui.min_rect().expand2(Vec2::new(16.0, 14.0));
-            ui.painter().set(
-                wash,
-                theme::gradient_rect_shape(
-                    card,
-                    theme::CARD_RADIUS as f32,
-                    color.gamma_multiply(0.16),
-                    color.gamma_multiply(0.02),
-                    Vec2::new(1.0, 0.6),
-                ),
-            );
+            let (flow, _) = ui.allocate_exact_size(Vec2::new(width, 64.0), Sense::hover());
+            paint_flow(ui, flow, &controller, &controlled, color);
         });
-        theme::glow_stroke(
-            ui.painter(),
-            response.response.rect,
-            theme::CARD_RADIUS,
-            color.gamma_multiply(0.4 + 0.4 * pulse),
-        );
-        ui.ctx().request_repaint_after(LIVE_FRAME);
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
 
         if disconnect {
             self.send(FrontendRequest::DisconnectControl);
@@ -344,25 +318,16 @@ impl CrossDeskApp {
         let summary = session.summary().unwrap_or_default();
         response.on_hover_text(summary);
 
-        let time = ui.ctx().input(|input| input.time) as f32;
-        let pulse = 0.5 + 0.5 * (time * 2.4).sin();
         let painter = ui.painter();
-        theme::glow_stroke(
-            painter,
-            rect,
-            theme::CARD_RADIUS,
-            color.gamma_multiply(0.3 + 0.4 * pulse),
-        );
         painter.rect(
             rect,
             CornerRadius::same(theme::CARD_RADIUS),
-            theme::lerp_color(palette.surface, color, 0.12),
-            Stroke::new(1.0, color.gamma_multiply(0.7)),
+            theme::lerp_color(palette.surface, color, 0.08),
+            Stroke::new(1.0, color.gamma_multiply(0.35)),
             StrokeKind::Inside,
         );
         let dot = Pos2::new(rect.left() + 18.0, rect.top() + 19.0);
-        painter.circle_filled(dot, 6.0 + 2.0 * pulse, color.gamma_multiply(0.25));
-        painter.circle_filled(dot, 4.0, color);
+        painter.circle_filled(dot, 3.5, color);
         painter.text(
             Pos2::new(rect.left() + 32.0, dot.y),
             Align2::LEFT_CENTER,
@@ -387,46 +352,39 @@ impl CrossDeskApp {
             font,
             palette.text,
         );
-        ui.ctx().request_repaint_after(LIVE_FRAME);
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
 }
 
-/// Solid pill with a breathing dot: "● 控制中".
-fn live_pill(ui: &mut egui::Ui, text: &str, color: Color32, pulse: f32) {
+/// Compact solid status pill: "● 控制中".
+fn live_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
     let palette = theme::palette(ui);
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
         FontId::proportional(theme::BODY_SIZE - 0.5),
         palette.on_accent,
     );
-    let size = Vec2::new(galley.size().x + 36.0, 30.0);
+    let size = Vec2::new(galley.size().x + 32.0, 26.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(255), color);
-    let dot = Pos2::new(rect.left() + 14.0, rect.center().y);
-    ui.painter().circle_filled(
-        dot,
-        4.0 + 2.5 * pulse,
-        palette.on_accent.gamma_multiply(0.3),
-    );
-    ui.painter().circle_filled(dot, 3.5, palette.on_accent);
+    let dot = Pos2::new(rect.left() + 12.0, rect.center().y);
+    ui.painter().circle_filled(dot, 3.0, palette.on_accent);
     let height = galley.size().y;
     ui.painter().galley(
-        Pos2::new(rect.left() + 25.0, rect.center().y - height / 2.0),
+        Pos2::new(rect.left() + 21.0, rect.center().y - height / 2.0),
         galley,
         palette.on_accent,
     );
 }
 
-/// Controller node, the input signal, controlled node.
+/// Controller node, directional connector, controlled node.
 fn paint_flow(
     ui: &egui::Ui,
     rect: Rect,
     controller: &(String, bool),
     controlled: &(String, bool),
     color: Color32,
-    time: f32,
-    pulse: f32,
 ) {
     let palette = theme::palette(ui);
     let painter = ui.painter();
@@ -436,26 +394,17 @@ fn paint_flow(
         Pos2::new(rect.right() - node_width, rect.top()),
         Vec2::new(node_width, rect.height()),
     );
-    paint_node(ui, left, controller, Role::Controller, color, pulse);
-    paint_node(ui, right, controlled, Role::Controlled, color, pulse);
+    paint_node(ui, left, controller, Role::Controller, color);
+    paint_node(ui, right, controlled, Role::Controlled, color);
 
-    // the signal: halo, core, travelling packets and an arrow head
-    let start = left.right_center() + Vec2::new(10.0, 0.0);
+    let start = left.right_center() + Vec2::new(12.0, 0.0);
     let end = right.left_center() - Vec2::new(14.0, 0.0);
-    painter.line_segment([start, end], Stroke::new(8.0, color.gamma_multiply(0.14)));
-    painter.line_segment([start, end], Stroke::new(2.5, color.gamma_multiply(0.85)));
-    for index in 0..4 {
-        let t = (time * 0.8 + index as f32 / 4.0).fract();
-        let point = start + (end - start) * t;
-        let fade = (t * (1.0 - t) * 4.0).clamp(0.0, 1.0);
-        painter.circle_filled(point, 5.0, color.gamma_multiply(0.25 * fade));
-        painter.circle_filled(point, 2.8, palette.on_accent.gamma_multiply(fade));
-    }
+    painter.line_segment([start, end], Stroke::new(1.5, color.gamma_multiply(0.75)));
     painter.add(Shape::convex_polygon(
         vec![
-            end + Vec2::new(10.0, 0.0),
-            end + Vec2::new(-2.0, -7.0),
-            end + Vec2::new(-2.0, 7.0),
+            end + Vec2::new(8.0, 0.0),
+            end + Vec2::new(-1.0, -5.0),
+            end + Vec2::new(-1.0, 5.0),
         ],
         color,
         Stroke::NONE,
@@ -512,41 +461,34 @@ fn paint_node(
     (name, local): &(String, bool),
     role: Role,
     color: Color32,
-    pulse: f32,
 ) {
     let palette = theme::palette(ui);
     let painter = ui.painter();
     let controlled = role == Role::Controlled;
-    if controlled {
-        theme::glow_stroke(painter, rect, 12, color.gamma_multiply(0.45 + 0.45 * pulse));
-    }
     painter.rect(
         rect,
-        CornerRadius::same(12),
+        CornerRadius::same(theme::CARD_RADIUS),
         if controlled {
-            theme::lerp_color(palette.surface_raised, color, 0.10)
+            theme::lerp_color(palette.surface, color, 0.08)
         } else {
-            palette.surface_raised
+            palette.surface
         },
         Stroke::new(
-            if controlled { 2.0 } else { 1.0 },
-            color.gamma_multiply(if controlled { 1.0 } else { 0.5 }),
+            if controlled { 1.5 } else { 1.0 },
+            if controlled {
+                color.gamma_multiply(0.75)
+            } else {
+                palette.border
+            },
         ),
         StrokeKind::Inside,
     );
 
     let tile = Rect::from_center_size(
-        Pos2::new(rect.left() + 32.0, rect.center().y),
-        Vec2::splat(38.0),
+        Pos2::new(rect.left() + 30.0, rect.center().y),
+        Vec2::splat(36.0),
     );
-    theme::gradient_rect(
-        painter,
-        tile,
-        11.0,
-        color,
-        theme::lerp_color(color, palette.accent_hot, 0.5),
-        Vec2::splat(1.0),
-    );
+    painter.rect_filled(tile, CornerRadius::same(8), color);
     let (glyph, family) = icon_glyph(if *local { "laptop" } else { "monitor" });
     painter.text(
         tile.center(),

@@ -844,3 +844,43 @@ fn ui_preview_states() {
         save(&mut harness, &format!("delete-{suffix}"));
     }
 }
+
+#[test]
+fn keyboard_shortcuts_navigate_pages_and_close_modals() {
+    let mut harness = app_harness();
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num2);
+    harness.step();
+    assert_eq!(harness.state().page, Page::Authorization);
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    harness.step();
+    assert_eq!(harness.state().page, Page::Settings);
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num1);
+    harness.step();
+    assert_eq!(harness.state().page, Page::Devices);
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    harness.step();
+    assert!(harness.state().scan.is_some());
+
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    assert!(harness.state().scan.is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_permission_banner_guides_user_to_settings() {
+    let mut harness = app_harness();
+    harness.state_mut().macos_permissions.accessibility = false;
+    harness.step();
+
+    assert_eq!(harness.state().macos_settings_badge(), Some((1, true)));
+    harness.get_by_label("辅助功能");
+    harness.get_by_label("前往设置").click();
+    harness.step();
+
+    assert_eq!(harness.state().page, Page::Settings);
+}

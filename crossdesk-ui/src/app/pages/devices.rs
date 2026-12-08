@@ -9,9 +9,13 @@ use eframe::egui::{
 use lan_mouse_ipc::{FrontendRequest, Position};
 
 use crate::app::CrossDeskApp;
+#[cfg(target_os = "macos")]
+use crate::app::Page;
 use crate::app::dialogs::{Editor, PendingPosition};
 use crate::app::geometry::{position_occupied, screen_layout_geometry, screen_slot_at};
 use crate::app::session::{self, Role};
+#[cfg(target_os = "macos")]
+use crate::app::widgets::secondary_button;
 use crate::app::widgets::{
     ScreenPresentation, icon_button, icon_glyph, icon_tile, paint_screen, primary_button,
     toggle_switch,
@@ -24,11 +28,9 @@ const CANVAS_HEIGHT: f32 = 320.0;
 /// How a link between the local screen and a peer is drawn.
 #[derive(Clone, Copy, PartialEq)]
 enum LinkState {
-    /// input is flowing over this link right now, in the session color;
-    /// `toward_peer` when this machine is the one driving
+    /// input is flowing over this link right now, in the session color
     Live {
         color: egui::Color32,
-        toward_peer: bool,
     },
     Online,
     Offline,
@@ -36,6 +38,9 @@ enum LinkState {
 
 impl CrossDeskApp {
     pub(crate) fn devices_page(&mut self, ui: &mut egui::Ui) {
+        #[cfg(target_os = "macos")]
+        self.macos_permission_banner(ui);
+
         self.screen_layout(ui);
         ui.add_space(8.0);
 
@@ -58,6 +63,101 @@ impl CrossDeskApp {
                 self.device_row(ui, &client);
                 ui.add_space(8.0);
             }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_permission_banner(&mut self, ui: &mut egui::Ui) {
+        let missing_accessibility = !self.macos_permissions.accessibility;
+        let missing_input = !self.macos_permissions.input_monitoring;
+        if !self.macos_restart_required && !missing_accessibility && !missing_input {
+            return;
+        }
+
+        let palette = theme::palette(ui);
+        let frame = theme::card_frame(ui)
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .fill(theme::lerp_color(palette.surface, palette.warning, 0.10))
+            .stroke(Stroke::new(1.0, palette.warning.gamma_multiply(0.55)));
+
+        let mut open_accessibility = false;
+        let mut open_input = false;
+        let mut open_settings = false;
+        let mut relaunch = false;
+
+        theme::full_card(ui, frame, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                if self.macos_restart_required {
+                    icon_tile(ui, "refresh-cw", 36.0, palette.warning, false);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            RichText::new("系统权限已授予，重启后生效")
+                                .size(14.0)
+                                .strong()
+                                .color(palette.text),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "请重启 CrossDesk 以应用新的 macOS 辅助功能/输入监控权限",
+                            )
+                            .size(theme::CAPTION_SIZE + 1.0)
+                            .color(palette.text_secondary),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        relaunch = primary_button(ui, Some("refresh-cw"), "重启应用").clicked();
+                    });
+                } else {
+                    let missing_detail = match (missing_accessibility, missing_input) {
+                        (true, true) => "请开启「辅助功能」和「输入监控」，否则无法跨屏控制",
+                        (true, false) => "请开启「辅助功能」，否则无法发送键鼠控制事件",
+                        (false, true) => "请开启「输入监控」，否则无法监听边缘切换",
+                        (false, false) => unreachable!(),
+                    };
+                    icon_tile(ui, "shield-alert", 36.0, palette.warning, false);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            RichText::new("需要授予 macOS 系统权限")
+                                .size(14.0)
+                                .strong()
+                                .color(palette.text),
+                        );
+                        ui.label(
+                            RichText::new(missing_detail)
+                                .size(theme::CAPTION_SIZE + 1.0)
+                                .color(palette.text_secondary),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        open_settings = secondary_button(ui, "前往设置").clicked();
+                        if missing_input {
+                            open_input = secondary_button(ui, "输入监控").clicked();
+                        }
+                        if missing_accessibility {
+                            open_accessibility = secondary_button(ui, "辅助功能").clicked();
+                        }
+                    });
+                }
+            });
+        });
+        ui.add_space(12.0);
+
+        if open_accessibility {
+            crate::macos_privacy::open_accessibility_settings();
+        }
+        if open_input {
+            crate::macos_privacy::open_input_monitoring_settings();
+        }
+        if open_settings {
+            self.page = Page::Settings;
+        }
+        if relaunch {
+            crate::macos_privacy::relaunch_bundle();
+            self.request_quit(ui.ctx());
         }
     }
 
@@ -101,18 +201,6 @@ impl CrossDeskApp {
             canvas,
             CornerRadius::same(theme::CANVAS_RADIUS),
             palette.bg_canvas,
-        );
-        theme::dot_grid(
-            &painter,
-            canvas.shrink(10.0),
-            palette.border_strong.gamma_multiply(0.45),
-            20.0,
-        );
-        theme::radial_glow(
-            &painter,
-            canvas.center(),
-            Vec2::new(canvas.width() * 0.42, canvas.height() * 0.62),
-            palette.accent.gamma_multiply(0.10),
         );
         painter.rect_stroke(
             canvas,
@@ -265,27 +353,18 @@ impl CrossDeskApp {
         // Links from this machine to each peer, under the screens.
         let session = self.state.session();
         let session_color = session::session_color(palette, &session);
-        let mut animate = false;
         for (client, position, _, _, _, visual_rect, response) in &interactions {
             if response.dragged() {
                 continue;
             }
             let state = match session::peer_role(&session, client.handle) {
-                Some(role) => {
-                    animate = true;
-                    LinkState::Live {
-                        color: session_color,
-                        toward_peer: role == Role::Controlled,
-                    }
-                }
+                Some(_) => LinkState::Live {
+                    color: session_color,
+                },
                 None if client.state.alive => LinkState::Online,
                 None => LinkState::Offline,
             };
             paint_link(ui, &painter, center, *visual_rect, *position, state);
-        }
-        if animate {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(33));
         }
 
         paint_screen(
@@ -435,16 +514,14 @@ impl CrossDeskApp {
             );
             x += 11.0 + width + 14.0;
         }
-        // a live link, drawn the way it appears on the canvas
         painter.line_segment(
             [Pos2::new(x, y), Pos2::new(x + 18.0, y)],
             Stroke::new(2.0, palette.accent),
         );
-        painter.circle_filled(Pos2::new(x + 11.0, y), 2.2, palette.on_accent);
         painter.text(
             Pos2::new(x + 24.0, y),
             Align2::LEFT_CENTER,
-            "光点流向 = 控制方向",
+            "当前控制连接",
             FontId::proportional(theme::CAPTION_SIZE),
             palette.text_muted,
         );
@@ -645,23 +722,8 @@ fn paint_link(
         LinkState::Online => {
             painter.line_segment([start, end], Stroke::new(1.5, palette.border_strong));
         }
-        LinkState::Live { color, toward_peer } => {
-            // a soft wide halo under a bright core
-            painter.line_segment([start, end], Stroke::new(7.0, color.gamma_multiply(0.2)));
-            painter.line_segment([start, end], Stroke::new(2.5, color));
-            // packets travel from the controller to the controlled screen
-            let (from, to) = if toward_peer {
-                (start, end)
-            } else {
-                (end, start)
-            };
-            let time = ui.ctx().input(|input| input.time) as f32;
-            for index in 0..3 {
-                let t = (time * 0.9 + index as f32 / 3.0).fract();
-                let point = from + (to - from) * t;
-                let fade = (t * (1.0 - t) * 4.0).clamp(0.0, 1.0);
-                painter.circle_filled(point, 3.0, palette.on_accent.gamma_multiply(fade));
-            }
+        LinkState::Live { color } => {
+            painter.line_segment([start, end], Stroke::new(2.0, color));
         }
     }
     let end_color = match state {
