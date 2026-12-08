@@ -61,6 +61,7 @@ const CAPTURE_STORM_LIMIT: usize = 8;
 const CAPTURE_STORM_WINDOW: Duration = Duration::from_secs(2);
 /// how long no new capture may start after a storm or a forced release
 const CAPTURE_COOLDOWN: Duration = Duration::from_secs(3);
+const RELEASE_TIMEOUT: Duration = Duration::from_millis(500);
 /// more `TapDisabledByTimeout` than this within [`TAP_TIMEOUT_WINDOW`] and
 /// the tap is left disabled instead of being re-enabled over and over
 const TAP_TIMEOUT_LIMIT: usize = 3;
@@ -221,16 +222,12 @@ fn read_natural_scrolling() -> bool {
 const NATURAL_SCROLL_TTL: Duration = Duration::from_secs(1);
 
 /// TTL cache so momentum scrolling doesn't hit CFPreferences per event.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct NaturalScrollCache {
     cached: Option<(Instant, bool)>,
 }
 
 impl NaturalScrollCache {
-    fn new() -> Self {
-        Self { cached: None }
-    }
-
     fn get(&mut self) -> bool {
         match self.cached {
             Some((at, v)) if at.elapsed() < NATURAL_SCROLL_TTL => v,
@@ -243,7 +240,7 @@ impl NaturalScrollCache {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct InputCaptureState {
     /// active capture positions
     active_clients: Lazy<HashSet<Position>>,
@@ -270,27 +267,18 @@ struct InputCaptureState {
 enum ProducerEvent {
     Release {
         edge_ratio: Option<f64>,
-        completed: Option<oneshot::Sender<()>>,
+        completed: oneshot::Sender<()>,
     },
     Create(Position),
     Destroy(Position),
     Grab(Position),
     DisplayReconfigured,
+    InputInterrupted,
 }
 
 impl InputCaptureState {
     fn new() -> Result<Self, MacosCaptureCreationError> {
-        let mut res = Self {
-            active_clients: Lazy::new(HashSet::new),
-            current_pos: None,
-            enter_position: None,
-            bounds: Bounds::default(),
-            modifier_state: Default::default(),
-            natural_scroll: NaturalScrollCache::new(),
-            pending_grab: None,
-            gate: CaptureGate::default(),
-            tap_timeouts: SlidingWindow::default(),
-        };
+        let mut res = Self::default();
         res.update_bounds()?;
         Ok(res)
     }
@@ -317,6 +305,7 @@ impl InputCaptureState {
     fn update_bounds(&mut self) -> Result<(), MacosCaptureCreationError> {
         let active_ids =
             CGDisplay::active_displays().map_err(MacosCaptureCreationError::ActiveDisplays)?;
+        self.bounds = Bounds::default();
         active_ids.iter().for_each(|d| {
             let bounds = CGDisplay::new(*d).bounds();
             self.bounds.xmin = self.bounds.xmin.min(bounds.origin.x);
@@ -349,7 +338,9 @@ impl InputCaptureState {
 
     /// resets the cursor to the position, where the capture started
     fn reset_cursor(&mut self) -> Result<(), CaptureError> {
-        let pos = self.enter_position.expect("capture active");
+        let pos = self
+            .enter_position
+            .ok_or(CaptureError::ResetMouseWithoutClient)?;
         log::trace!("Resetting cursor position to: {}, {}", pos.x, pos.y);
         CGDisplay::warp_mouse_cursor_position(pos).map_err(CaptureError::WarpCursor)
     }
@@ -366,15 +357,13 @@ impl InputCaptureState {
     /// for the async side - which is exactly the part that may be stuck.
     fn force_local_release(&mut self) {
         self.pending_grab = None;
+        self.enter_position = None;
         if self.current_pos.take().is_some() {
             let _ = CGDisplay::show_cursor(&CGDisplay::main());
         }
     }
 
-    async fn handle_producer_event(
-        &mut self,
-        producer_event: ProducerEvent,
-    ) -> Result<(), CaptureError> {
+    fn handle_producer_event(&mut self, producer_event: ProducerEvent) -> Result<(), CaptureError> {
         log::debug!("handling event: {producer_event:?}");
         match producer_event {
             ProducerEvent::Release {
@@ -397,9 +386,7 @@ impl InputCaptureState {
                     self.show_cursor()
                         .unwrap_or_else(|e| log::warn!("failed to show cursor: {e}"));
                 }
-                if let Some(completed) = completed {
-                    let _ = completed.send(());
-                }
+                let _ = completed.send(());
             }
             ProducerEvent::Grab(pos) => {
                 // ignore a Grab the tap has since revoked (forced release)
@@ -434,6 +421,13 @@ impl InputCaptureState {
                     log::warn!("failed to refresh display bounds: {e}");
                 } else {
                     log::info!("display reconfigured: {:?}", self.bounds);
+                }
+            }
+            ProducerEvent::InputInterrupted => {
+                if self.current_pos.is_some() || self.pending_grab.is_some() {
+                    return Err(CaptureError::MacosCaptureInterrupted {
+                        retry_delay: CAPTURE_COOLDOWN,
+                    });
                 }
             }
         };
@@ -722,7 +716,36 @@ fn create_event_tap<'a>(
                                    event_type: CGEventType,
                                    cg_ev: &CGEvent| {
         log::trace!("Got event from tap: {event_type:?}");
-        let mut state = client_state.blocking_lock();
+        let Ok(mut state) = client_state.try_lock() else {
+            match event_type {
+                // Quartz has already disabled the tap, so report that even
+                // while the producer owns the capture state.
+                CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
+                    let _ = fault_tx.send(CaptureError::EventTapDisabled);
+                }
+                // Let the producer end any active session after a skipped
+                // transition that could leave a key or button held remotely.
+                CGEventType::KeyDown
+                | CGEventType::KeyUp
+                | CGEventType::FlagsChanged
+                | CGEventType::LeftMouseDown
+                | CGEventType::LeftMouseUp
+                | CGEventType::RightMouseDown
+                | CGEventType::RightMouseUp
+                | CGEventType::OtherMouseDown
+                | CGEventType::OtherMouseUp
+                    if notify_tx.try_send(ProducerEvent::InputInterrupted).is_err() =>
+                {
+                    let _ = fault_tx.send(CaptureError::EventTapDisabled);
+                }
+                _ => {}
+            }
+            return CallbackResult::Keep;
+        };
+        if event_tx.is_closed() {
+            state.force_local_release();
+            return CallbackResult::Keep;
+        }
         let now = Instant::now();
         let mut capture_position = None;
         let mut res_events = vec![];
@@ -815,7 +838,12 @@ fn create_event_tap<'a>(
                     | CGEventType::RightMouseDragged
                     | CGEventType::OtherMouseDragged
             ) {
-                state.reset_cursor().unwrap_or_else(|e| log::warn!("{e}"));
+                if let Err(error) = state.reset_cursor() {
+                    state.force_local_release();
+                    state.gate.block(now);
+                    let _ = fault_tx.send(error);
+                    return CallbackResult::Keep;
+                }
             }
         } else if matches!(event_type, CGEventType::MouseMoved) && state.pending_grab.is_none() {
             // Did we cross a barrier?
@@ -824,15 +852,17 @@ fn create_event_tap<'a>(
                     match notify_tx.try_send(ProducerEvent::Grab(new_pos)) {
                         Ok(()) => {
                             state.pending_grab = Some(new_pos);
-                            capture_position = Some(new_pos);
                             let ratio = match state.start_capture(cg_ev, new_pos) {
-                                Ok(ratio) => Some(ratio),
+                                Ok(ratio) => ratio,
                                 Err(e) => {
-                                    log::warn!("{e}");
-                                    None
+                                    state.force_local_release();
+                                    state.gate.block(now);
+                                    log::warn!("not starting capture: {e}");
+                                    return CallbackResult::Keep;
                                 }
                             };
-                            res_events.push(CaptureEvent::Begin { ratio });
+                            capture_position = Some(new_pos);
+                            res_events.push(CaptureEvent::Begin { ratio: Some(ratio) });
                             let (depressed, locked) = modifier_masks(cg_ev.get_flags());
                             state.modifier_state = depressed;
                             res_events.push(CaptureEvent::Input(Event::Keyboard(
@@ -924,7 +954,7 @@ fn create_event_tap<'a>(
     let tap_source: CFRunLoopSource = tap
         .mach_port()
         .create_runloop_source(0)
-        .expect("Failed creating loop source");
+        .map_err(|_| MacosCaptureCreationError::EventTapCreation)?;
 
     unsafe {
         CFRunLoop::get_current().add_source(&tap_source, kCFRunLoopCommonModes);
@@ -1020,6 +1050,7 @@ pub struct MacOSInputCapture {
     /// input back when one arrives, the service still has to end the session
     fault_rx: UnboundedReceiver<CaptureError>,
     notify_tx: Sender<ProducerEvent>,
+    state: Arc<Mutex<InputCaptureState>>,
     run_loop: CFRunLoop,
 }
 
@@ -1033,6 +1064,7 @@ impl MacOSInputCapture {
         let (fault_tx, fault_rx) = mpsc::unbounded_channel();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (tap_exit_tx, mut tap_exit_rx) = oneshot::channel();
+        let producer_fault_tx = fault_tx.clone();
 
         unsafe { configure_cursor_settings()? };
 
@@ -1053,6 +1085,7 @@ impl MacOSInputCapture {
         // wait for event tap creation result
         let run_loop = ready_rx.recv().expect("channel closed")?;
 
+        let producer_state = state.clone();
         let _tap_task: tokio::task::JoinHandle<()> = tokio::task::spawn_local(async move {
             loop {
                 tokio::select! {
@@ -1060,22 +1093,24 @@ impl MacOSInputCapture {
                         let Some(producer_event) = producer_event else {
                             break;
                         };
-                        let mut state = state.lock().await;
-                        state.handle_producer_event(producer_event).await.unwrap_or_else(|e| {
-                            log::error!("Failed to handle producer event: {e}");
-                        })
+                        let mut state = producer_state.lock().await;
+                        if let Err(error) = state.handle_producer_event(producer_event) {
+                            state.force_local_release();
+                            state.gate.block(Instant::now());
+                            let _ = producer_fault_tx.send(error);
+                        }
                     }
                     _ = &mut tap_exit_rx => break,
                 }
             }
-            // show cursor
-            let _ = CGDisplay::show_cursor(&CGDisplay::main());
+            producer_state.lock().await.force_local_release();
         });
 
         Ok(Self {
             event_rx,
             fault_rx,
             notify_tx,
+            state,
             run_loop,
         })
     }
@@ -1134,6 +1169,27 @@ impl Drop for MacOSInputCapture {
     }
 }
 
+async fn request_release(
+    notify_tx: &Sender<ProducerEvent>,
+    edge_ratio: Option<f64>,
+) -> Result<(), CaptureError> {
+    tokio::time::timeout(RELEASE_TIMEOUT, async {
+        let (completed, acknowledgement) = oneshot::channel();
+        notify_tx
+            .send(ProducerEvent::Release {
+                edge_ratio,
+                completed,
+            })
+            .await
+            .map_err(|_| CaptureError::EventTapDisabled)?;
+        acknowledgement
+            .await
+            .map_err(|_| CaptureError::EventTapDisabled)
+    })
+    .await
+    .map_err(|_| CaptureError::MacosReleaseTimedOut)?
+}
+
 #[async_trait]
 impl Capture for MacOSInputCapture {
     async fn create(&mut self, pos: Position) -> Result<(), CaptureError> {
@@ -1158,17 +1214,16 @@ impl Capture for MacOSInputCapture {
 
     async fn release(&mut self, edge_ratio: Option<f64>) -> Result<(), CaptureError> {
         log::debug!("notifying Release");
-        let (completed_tx, completed_rx) = oneshot::channel();
-        self.notify_tx
-            .send(ProducerEvent::Release {
-                edge_ratio,
-                completed: Some(completed_tx),
-            })
-            .await
-            .map_err(|_| CaptureError::EventTapDisabled)?;
-        completed_rx
-            .await
-            .map_err(|_| CaptureError::EventTapDisabled)
+        let result = request_release(&self.notify_tx, edge_ratio).await;
+        if result.is_err() {
+            // Stop the tap even if the producer cannot process its queue.
+            self.run_loop.stop();
+            if let Ok(mut state) = self.state.try_lock() {
+                state.force_local_release();
+                state.gate.block(Instant::now());
+            }
+        }
+        result
     }
 
     async fn terminate(&mut self) -> Result<(), CaptureError> {
@@ -1277,14 +1332,65 @@ bitflags! {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bounds, CAPTURE_COOLDOWN, CAPTURE_STORM_LIMIT, CROSSDESK_ENTER_EVENT_TAG, CaptureGate,
-        Position, SlidingWindow, SyntheticEnterAction, XMods, cg_line_scroll_to_wire, edge_ratio,
+        Bounds, CAPTURE_COOLDOWN, CAPTURE_STORM_LIMIT, CROSSDESK_ENTER_EVENT_TAG, CaptureError,
+        CaptureGate, InputCaptureState, Position, ProducerEvent, SlidingWindow,
+        SyntheticEnterAction, XMods, cg_line_scroll_to_wire, edge_ratio,
         is_emergency_release_chord, modifier_key_events, modifier_masks, point_on_edge,
-        synthetic_enter_action,
+        request_release, synthetic_enter_action,
     };
     use core_graphics::event::CGEventFlags;
     use input_event::{KeyboardEvent, scancode};
     use std::time::{Duration, Instant};
+    use tokio::sync::mpsc;
+
+    #[test]
+    fn interrupted_input_signals_a_fault_only_during_capture() {
+        let mut state = InputCaptureState::default();
+        assert!(
+            state
+                .handle_producer_event(ProducerEvent::InputInterrupted)
+                .is_ok()
+        );
+
+        state.pending_grab = Some(Position::Left);
+        assert!(matches!(
+            state.handle_producer_event(ProducerEvent::InputInterrupted),
+            Err(CaptureError::MacosCaptureInterrupted { retry_delay }) if retry_delay == CAPTURE_COOLDOWN
+        ));
+
+        state.pending_grab = None;
+        state.current_pos = Some(Position::Left);
+        assert!(matches!(
+            state.handle_producer_event(ProducerEvent::InputInterrupted),
+            Err(CaptureError::MacosCaptureInterrupted { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn release_times_out_when_producer_stops_acknowledging() {
+        let (tx, _rx) = mpsc::channel(1);
+        assert!(matches!(
+            request_release(&tx, None).await,
+            Err(CaptureError::MacosReleaseTimedOut)
+        ));
+    }
+
+    #[tokio::test]
+    async fn release_preserves_edge_ratio_and_waits_for_ack() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let (result, ()) = tokio::join!(request_release(&tx, Some(0.25)), async {
+            let Some(ProducerEvent::Release {
+                edge_ratio,
+                completed,
+            }) = rx.recv().await
+            else {
+                panic!("expected release request");
+            };
+            assert_eq!(edge_ratio, Some(0.25));
+            completed.send(()).unwrap();
+        });
+        assert!(result.is_ok());
+    }
 
     const BOUNDS: Bounds = Bounds {
         xmin: 0.0,

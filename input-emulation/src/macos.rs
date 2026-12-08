@@ -102,6 +102,8 @@ pub(crate) struct MacOSEmulation {
     repeat_task: Option<RepeatTask>,
     /// current state of the mouse buttons (tracked by evdev button code)
     pressed_buttons: HashSet<u32>,
+    /// last injected pointer location, used if a mouse-up cannot query Quartz
+    last_mouse_location: Option<CGPoint>,
     /// button previously pressed (evdev button code)
     previous_button: Option<u32>,
     /// timestamp of previous click (button down)
@@ -143,6 +145,7 @@ impl MacOSEmulation {
         Ok(Self {
             event_source,
             pressed_buttons: HashSet::new(),
+            last_mouse_location: None,
             previous_button: None,
             previous_button_click: None,
             button_click_state: 0,
@@ -436,15 +439,20 @@ fn get_display_at_point(x: CGFloat, y: CGFloat) -> Option<CGDirectDisplayID> {
     displays.first().copied()
 }
 
-fn get_display_bounds(display: CGDirectDisplayID) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
-    unsafe {
-        let bounds = CGDisplayBounds(display);
-        let min_x = bounds.origin.x;
-        let max_x = bounds.origin.x + bounds.size.width;
-        let min_y = bounds.origin.y;
-        let max_y = bounds.origin.y + bounds.size.height;
-        (min_x as f64, min_y as f64, max_x as f64, max_y as f64)
-    }
+fn get_display_bounds(display: CGDirectDisplayID) -> Option<(CGFloat, CGFloat, CGFloat, CGFloat)> {
+    display_bounds(unsafe { CGDisplayBounds(display) })
+}
+
+fn display_bounds(bounds: CGRect) -> Option<(CGFloat, CGFloat, CGFloat, CGFloat)> {
+    let (min_x, min_y) = (bounds.origin.x, bounds.origin.y);
+    let max_x = min_x + bounds.size.width;
+    let max_y = min_y + bounds.size.height;
+    // A display can disappear between lookup and the bounds query. Reject
+    // empty bounds before subtracting the one-point inset used by clamp.
+    ([min_x, min_y, max_x, max_y].into_iter().all(f64::is_finite)
+        && max_x - 1.0 >= min_x
+        && max_y - 1.0 >= min_y)
+        .then_some((min_x, min_y, max_x, max_y))
 }
 
 fn clamp_to_screen_space(
@@ -472,7 +480,9 @@ fn clamp_to_screen_space(
     let new_y = current_y + dy;
 
     let final_display = get_display_at_point(new_x, new_y).unwrap_or(current_display);
-    let (min_x, min_y, max_x, max_y) = get_display_bounds(final_display);
+    let Some((min_x, min_y, max_x, max_y)) = get_display_bounds(final_display) else {
+        return (current_x, current_y);
+    };
 
     (
         new_x.clamp(min_x, max_x - 1.),
@@ -536,6 +546,7 @@ impl Emulation for MacOSEmulation {
                         // variants (Control+click = right-click on macOS).
                         event.set_flags(to_cgevent_flags(self.modifier_state.get()));
                         event.post(CGEventTapLocation::HID);
+                        self.last_mouse_location = Some(mouse_location);
                     }
                     PointerEvent::Button {
                         time: _,
@@ -566,12 +577,36 @@ impl Emulation for MacOSEmulation {
                                 return Ok(());
                             }
                         };
-                        // store button state using the evdev button code so
-                        // back, forward, and middle are tracked independently
-                        if state == 1 {
-                            self.pressed_buttons.insert(button);
-                        } else {
+                        // End drag mode even if Quartz cannot post the release.
+                        // The session has already stopped tracking this button.
+                        if state == 0 {
                             self.pressed_buttons.remove(&button);
+                        }
+                        let location = match self.get_mouse_location() {
+                            Some(location) => Some(location),
+                            None if state == 0 => self.last_mouse_location,
+                            None => None,
+                        };
+                        let Some(location) = location else {
+                            log::warn!("could not get mouse location for button {button}");
+                            return Ok(());
+                        };
+                        let event = match CGEvent::new_mouse_event(
+                            self.event_source.clone(),
+                            event_type,
+                            location,
+                            mouse_button,
+                        ) {
+                            Ok(e) => e,
+                            Err(()) => {
+                                log::warn!("mouse event creation failed!");
+                                return Ok(());
+                            }
+                        };
+
+                        if state == 1 {
+                            // Track a press only once its event can be posted.
+                            self.pressed_buttons.insert(button);
                         }
 
                         // update double-click tracking using the evdev button
@@ -591,19 +626,6 @@ impl Emulation for MacOSEmulation {
                         }
 
                         log::debug!("click_state: {}", self.button_click_state);
-                        let location = self.get_mouse_location().unwrap();
-                        let event = match CGEvent::new_mouse_event(
-                            self.event_source.clone(),
-                            event_type,
-                            location,
-                            mouse_button,
-                        ) {
-                            Ok(e) => e,
-                            Err(()) => {
-                                log::warn!("mouse event creation failed!");
-                                return Ok(());
-                            }
-                        };
                         event.set_integer_value_field(
                             EventField::MOUSE_EVENT_CLICK_STATE,
                             self.button_click_state,
@@ -620,6 +642,7 @@ impl Emulation for MacOSEmulation {
                         // matching comment in the Motion branch above.
                         event.set_flags(to_cgevent_flags(self.modifier_state.get()));
                         event.post(CGEventTapLocation::HID);
+                        self.last_mouse_location = Some(location);
                     }
                     PointerEvent::Axis {
                         time: _,
@@ -751,12 +774,12 @@ impl Emulation for MacOSEmulation {
         let location = match get_display_at_point(location.x, location.y) {
             Some(_) => location,
             None => {
-                let (min_x, min_y, max_x, max_y) = match self
+                let Some((min_x, min_y, max_x, max_y)) = self
                     .get_mouse_location()
                     .and_then(|l| get_display_at_point(l.x, l.y))
-                {
-                    Some(display) => get_display_bounds(display),
-                    None => return,
+                    .and_then(get_display_bounds)
+                else {
+                    return;
                 };
                 CGPoint::new(
                     location.x.clamp(min_x, max_x - 1.),
@@ -791,6 +814,7 @@ impl Emulation for MacOSEmulation {
             to_cgevent_flags(self.modifier_state.get()) | CGEventFlags::CGEventFlagNonCoalesced,
         );
         event.post(CGEventTapLocation::HID);
+        self.last_mouse_location = Some(location);
     }
 }
 
@@ -799,7 +823,9 @@ fn desktop_bounds() -> Option<(CGFloat, CGFloat, CGFloat, CGFloat)> {
     let displays = CGDisplay::active_displays().ok()?;
     let mut bounds: Option<(CGFloat, CGFloat, CGFloat, CGFloat)> = None;
     for display in displays {
-        let (min_x, min_y, max_x, max_y) = get_display_bounds(display);
+        let Some((min_x, min_y, max_x, max_y)) = get_display_bounds(display) else {
+            continue;
+        };
         bounds = Some(match bounds {
             Some((x0, y0, x1, y1)) => (x0.min(min_x), y0.min(min_y), x1.max(max_x), y1.max(max_y)),
             None => (min_x, min_y, max_x, max_y),
@@ -925,18 +951,29 @@ bitflags! {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAC_KEY_CAPS_LOCK, Position, XMods, build_modifier_key_event, is_caps_lock_release,
-        modifier_transitions, point_on_edge, set_modifiers, to_cgevent_flags, update_modifiers,
-        wire_scroll_to_cgevent,
+        MAC_KEY_CAPS_LOCK, Position, XMods, build_modifier_key_event, display_bounds,
+        is_caps_lock_release, modifier_transitions, point_on_edge, set_modifiers, to_cgevent_flags,
+        update_modifiers, wire_scroll_to_cgevent,
     };
     use core_graphics::{
         event::{CGEventFlags, CGEventType, EventField},
         event_source::{CGEventSource, CGEventSourceStateID},
+        geometry::{CGPoint, CGRect, CGSize},
     };
     use input_event::scancode;
     use std::cell::Cell;
 
     const BOUNDS: (f64, f64, f64, f64) = (0.0, 0.0, 1512.0, 982.0);
+
+    #[test]
+    fn rejects_empty_display_bounds_during_reconfiguration() {
+        let origin = CGPoint::new(-1920.0, 0.0);
+        assert!(display_bounds(CGRect::new(&origin, &CGSize::new(0.0, 0.0))).is_none());
+        assert_eq!(
+            display_bounds(CGRect::new(&origin, &CGSize::new(1920.0, 1080.0))),
+            Some((-1920.0, 0.0, 0.0, 1080.0)),
+        );
+    }
 
     #[test]
     fn caps_lock_toggles_on_down_and_ignores_up() {

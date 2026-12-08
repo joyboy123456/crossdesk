@@ -342,16 +342,30 @@ impl CaptureTask {
 
     async fn run(mut self) {
         loop {
-            if let Err(e) = self.do_capture().await {
-                log::warn!("input capture exited: {e}");
-            }
+            let retry_at = match self.do_capture().await {
+                #[cfg(target_os = "macos")]
+                Err(InputCaptureError::Capture(CaptureError::MacosCaptureInterrupted {
+                    retry_delay,
+                })) => {
+                    // Rebuilding the tap drops its capture gate with its queues.
+                    // Keep the cooldown so movement at the edge stays local.
+                    log::warn!("macOS input interrupted, resuming capture after {retry_delay:?}");
+                    Some(tokio::time::Instant::now() + retry_delay)
+                }
+                Err(e) => {
+                    log::warn!("input capture exited: {e}");
+                    None
+                }
+                Ok(()) => None,
+            };
             let mut close_tick = tokio::time::interval(ENTER_RETRY_INTERVAL);
             close_tick.tick().await;
             loop {
                 tokio::select! {
                     r = self.request_rx.recv() => match r {
                         None => return,
-                        Some(CaptureRequest::Reenable) => break,
+                        Some(CaptureRequest::Reenable) if retry_at.is_none() => break,
+                        Some(CaptureRequest::Reenable) => { /* cooldown already scheduled */ }
                         Some(CaptureRequest::Create(h, p, t)) => self.add_capture(h, p, t),
                         Some(CaptureRequest::Destroy(h)) => {
                             self.remove_capture(h);
@@ -361,14 +375,15 @@ impl CaptureTask {
                         Some(CaptureRequest::SetReleaseBind(bind)) => {
                             self.release_bind.borrow_mut().clone_from(&bind);
                         }
-                        Some(CaptureRequest::SetClipboard { text, .. }) => {
-                            self.clipboard_text = text;
+                        Some(CaptureRequest::SetClipboard { text, broadcast }) => {
+                            self.update_clipboard(text, broadcast && retry_at.is_some()).await;
                         }
                     },
                     Some((handle, event)) = self.conn.recv() => {
                         self.handle_disabled_wire_event(handle, event).await;
                     }
                     _ = close_tick.tick() => self.drive_pending_leaves().await,
+                    _ = tokio::time::sleep_until(retry_at.unwrap_or_else(tokio::time::Instant::now)), if retry_at.is_some() => break,
                     _ = self.cancellation_token.cancelled() => return,
                 }
             }
@@ -569,12 +584,7 @@ impl CaptureTask {
                         self.release_bind.borrow_mut().clone_from(&bind);
                     }
                     Some(CaptureRequest::SetClipboard { text, broadcast }) => {
-                        self.clipboard_text = text;
-                        if broadcast {
-                            if let Some(text) = self.clipboard_text.as_deref() {
-                                self.conn.broadcast_clipboard(text).await;
-                            }
-                        }
+                        self.update_clipboard(text, broadcast).await;
                     }
                 },
                 _ = heartbeat.tick() => {
@@ -1015,6 +1025,15 @@ impl CaptureTask {
             release_result
         } else {
             capture.release(edge_ratio).await
+        }
+    }
+
+    async fn update_clipboard(&mut self, text: Option<String>, broadcast: bool) {
+        self.clipboard_text = text;
+        if broadcast {
+            if let Some(text) = self.clipboard_text.as_deref() {
+                self.conn.broadcast_clipboard(text).await;
+            }
         }
     }
 
