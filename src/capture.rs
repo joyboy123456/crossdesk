@@ -342,25 +342,30 @@ impl CaptureTask {
 
     async fn run(mut self) {
         loop {
-            if let Err(e) = self.do_capture().await {
-                log::warn!("input capture exited: {e}");
+            let retry_at = match self.do_capture().await {
                 #[cfg(target_os = "macos")]
-                if matches!(
-                    e,
-                    InputCaptureError::Capture(CaptureError::MacosCaptureInterrupted)
-                ) {
-                    // The handoff was interrupted, but Quartz is still available.
-                    // Start with a fresh tap and empty queues after session teardown.
-                    continue;
+                Err(InputCaptureError::Capture(CaptureError::MacosCaptureInterrupted {
+                    retry_delay,
+                })) => {
+                    // Rebuilding the tap drops its capture gate with its queues.
+                    // Keep the cooldown so movement at the edge stays local.
+                    log::warn!("macOS input interrupted, resuming capture after {retry_delay:?}");
+                    Some(tokio::time::Instant::now() + retry_delay)
                 }
-            }
+                Err(e) => {
+                    log::warn!("input capture exited: {e}");
+                    None
+                }
+                Ok(()) => None,
+            };
             let mut close_tick = tokio::time::interval(ENTER_RETRY_INTERVAL);
             close_tick.tick().await;
             loop {
                 tokio::select! {
                     r = self.request_rx.recv() => match r {
                         None => return,
-                        Some(CaptureRequest::Reenable) => break,
+                        Some(CaptureRequest::Reenable) if retry_at.is_none() => break,
+                        Some(CaptureRequest::Reenable) => { /* cooldown already scheduled */ }
                         Some(CaptureRequest::Create(h, p, t)) => self.add_capture(h, p, t),
                         Some(CaptureRequest::Destroy(h)) => {
                             self.remove_capture(h);
@@ -378,6 +383,7 @@ impl CaptureTask {
                         self.handle_disabled_wire_event(handle, event).await;
                     }
                     _ = close_tick.tick() => self.drive_pending_leaves().await,
+                    _ = tokio::time::sleep_until(retry_at.unwrap_or_else(tokio::time::Instant::now)), if retry_at.is_some() => break,
                     _ = self.cancellation_token.cancelled() => return,
                 }
             }

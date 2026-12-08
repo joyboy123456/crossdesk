@@ -63,7 +63,7 @@ pub enum CaptureError {
     MacosReleaseTimedOut,
     #[cfg(target_os = "macos")]
     #[error("macOS capture was interrupted during a key or button transition")]
-    MacosCaptureInterrupted,
+    MacosCaptureInterrupted { retry_delay: std::time::Duration },
 }
 
 #[derive(Debug, Error)]

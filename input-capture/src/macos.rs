@@ -425,7 +425,9 @@ impl InputCaptureState {
             }
             ProducerEvent::InputInterrupted => {
                 if self.current_pos.is_some() || self.pending_grab.is_some() {
-                    return Err(CaptureError::MacosCaptureInterrupted);
+                    return Err(CaptureError::MacosCaptureInterrupted {
+                        retry_delay: CAPTURE_COOLDOWN,
+                    });
                 }
             }
         };
@@ -1353,14 +1355,14 @@ mod tests {
         state.pending_grab = Some(Position::Left);
         assert!(matches!(
             state.handle_producer_event(ProducerEvent::InputInterrupted),
-            Err(CaptureError::MacosCaptureInterrupted)
+            Err(CaptureError::MacosCaptureInterrupted { retry_delay }) if retry_delay == CAPTURE_COOLDOWN
         ));
 
         state.pending_grab = None;
         state.current_pos = Some(Position::Left);
         assert!(matches!(
             state.handle_producer_event(ProducerEvent::InputInterrupted),
-            Err(CaptureError::MacosCaptureInterrupted)
+            Err(CaptureError::MacosCaptureInterrupted { .. })
         ));
     }
 
