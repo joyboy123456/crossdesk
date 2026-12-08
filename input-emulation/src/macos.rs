@@ -577,6 +577,11 @@ impl Emulation for MacOSEmulation {
                                 return Ok(());
                             }
                         };
+                        // End drag mode even if Quartz cannot post the release.
+                        // The session has already stopped tracking this button.
+                        if state == 0 {
+                            self.pressed_buttons.remove(&button);
+                        }
                         let location = match self.get_mouse_location() {
                             Some(location) => Some(location),
                             None if state == 0 => self.last_mouse_location,
@@ -599,12 +604,9 @@ impl Emulation for MacOSEmulation {
                             }
                         };
 
-                        // store button state using the evdev button code so
-                        // back, forward, and middle are tracked independently
                         if state == 1 {
+                            // Track a press only once its event can be posted.
                             self.pressed_buttons.insert(button);
-                        } else {
-                            self.pressed_buttons.remove(&button);
                         }
 
                         // update double-click tracking using the evdev button
