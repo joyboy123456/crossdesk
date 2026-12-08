@@ -734,7 +734,7 @@ fn create_event_tap<'a>(
                 | CGEventType::OtherMouseUp
                     if notify_tx.try_send(ProducerEvent::InputInterrupted).is_err() =>
                 {
-                    let _ = fault_tx.send(CaptureError::MacosCaptureInterrupted);
+                    let _ = fault_tx.send(CaptureError::EventTapDisabled);
                 }
                 _ => {}
             }

@@ -344,6 +344,15 @@ impl CaptureTask {
         loop {
             if let Err(e) = self.do_capture().await {
                 log::warn!("input capture exited: {e}");
+                #[cfg(target_os = "macos")]
+                if matches!(
+                    e,
+                    InputCaptureError::Capture(CaptureError::MacosCaptureInterrupted)
+                ) {
+                    // The handoff was interrupted, but Quartz is still available.
+                    // Start with a fresh tap and empty queues after session teardown.
+                    continue;
+                }
             }
             let mut close_tick = tokio::time::interval(ENTER_RETRY_INTERVAL);
             close_tick.tick().await;
