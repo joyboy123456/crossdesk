@@ -641,7 +641,9 @@ impl CrossDeskApp {
     fn windows_titlebar(&mut self, ui: &mut egui::Ui, window_rect: egui::Rect) {
         let ctx = ui.ctx().clone();
         let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
-        let on_resize_border = !maximized && self.handle_windows_resize(&ctx, window_rect);
+        if !maximized {
+            self.handle_windows_resize(&ctx, window_rect);
+        }
         let buttons_width = WINDOWS_CAPTION_BUTTON_WIDTH * 3.0;
         let caption_left = (window_rect.right() - buttons_width).max(window_rect.left());
         let resize_inset = if maximized {
@@ -663,10 +665,9 @@ impl CrossDeskApp {
                 Id::new("windows-titlebar-drag"),
                 Sense::click_and_drag(),
             );
-            if !on_resize_border && drag.double_clicked() {
+            if drag.double_clicked() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-            } else if !on_resize_border
-                && drag.is_pointer_button_down_on()
+            } else if drag.is_pointer_button_down_on()
                 && ctx.input(|input| input.pointer.primary_pressed())
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -676,6 +677,7 @@ impl CrossDeskApp {
         let palette = theme::palette(ui);
         let painter = ui.painter();
         let top = window_rect.top();
+        let hit_top = top + resize_inset;
         let bottom = top + WINDOWS_TITLEBAR_HEIGHT;
 
         // Minimize button
@@ -683,7 +685,11 @@ impl CrossDeskApp {
             egui::Pos2::new(caption_left, top),
             egui::Pos2::new(caption_left + WINDOWS_CAPTION_BUTTON_WIDTH, bottom),
         );
-        let min_resp = ui.interact(min_rect, Id::new("win-caption-minimize"), Sense::click());
+        let min_hit = egui::Rect::from_min_max(
+            egui::Pos2::new(min_rect.left(), hit_top),
+            min_rect.right_bottom(),
+        );
+        let min_resp = ui.interact(min_hit, Id::new("win-caption-minimize"), Sense::click());
         min_resp
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "最小化"));
         if min_resp.hovered() || min_resp.is_pointer_button_down_on() {
@@ -707,7 +713,7 @@ impl CrossDeskApp {
             ],
             Stroke::new(1.0, min_color),
         );
-        if !on_resize_border && min_resp.clicked() {
+        if min_resp.clicked() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
 
@@ -716,8 +722,12 @@ impl CrossDeskApp {
             egui::Pos2::new(min_rect.right(), top),
             egui::Pos2::new(min_rect.right() + WINDOWS_CAPTION_BUTTON_WIDTH, bottom),
         );
+        let max_hit = egui::Rect::from_min_max(
+            egui::Pos2::new(max_rect.left(), hit_top),
+            max_rect.right_bottom(),
+        );
         let max_label = if maximized { "还原" } else { "最大化" };
-        let max_resp = ui.interact(max_rect, Id::new("win-caption-maximize"), Sense::click());
+        let max_resp = ui.interact(max_hit, Id::new("win-caption-maximize"), Sense::click());
         max_resp
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, max_label));
         let max_bg = if max_resp.is_pointer_button_down_on() {
@@ -767,7 +777,7 @@ impl CrossDeskApp {
                 egui::StrokeKind::Inside,
             );
         }
-        if !on_resize_border && max_resp.clicked() {
+        if max_resp.clicked() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
         }
 
@@ -776,7 +786,11 @@ impl CrossDeskApp {
             egui::Pos2::new(max_rect.right(), top),
             egui::Pos2::new(window_rect.right(), bottom),
         );
-        let close_resp = ui.interact(close_rect, Id::new("win-caption-close"), Sense::click());
+        let close_hit = egui::Rect::from_min_max(
+            egui::Pos2::new(close_rect.left(), hit_top),
+            egui::Pos2::new(window_rect.right() - resize_inset, bottom),
+        );
+        let close_resp = ui.interact(close_hit, Id::new("win-caption-close"), Sense::click());
         close_resp
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "关闭"));
         if close_resp.is_pointer_button_down_on() {
@@ -804,7 +818,7 @@ impl CrossDeskApp {
             ],
             Stroke::new(1.1, close_color),
         );
-        if !on_resize_border && close_resp.clicked() {
+        if close_resp.clicked() {
             self.close_or_hide_window(&ctx, false);
         }
 
@@ -819,12 +833,12 @@ impl CrossDeskApp {
         }
     }
 
-    fn handle_windows_resize(&self, ctx: &egui::Context, window_rect: egui::Rect) -> bool {
+    fn handle_windows_resize(&self, ctx: &egui::Context, window_rect: egui::Rect) {
         if self.has_open_modal() {
-            return false;
+            return;
         }
         let Some(pos) = ctx.input(|input| input.pointer.hover_pos()) else {
-            return false;
+            return;
         };
 
         let left = pos.x <= window_rect.left() + WINDOWS_RESIZE_BORDER;
@@ -873,9 +887,7 @@ impl CrossDeskApp {
             if ctx.input(|input| input.pointer.primary_pressed()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
             }
-            return true;
         }
-        false
     }
 
     fn request_quit(&mut self, ctx: &egui::Context) {
