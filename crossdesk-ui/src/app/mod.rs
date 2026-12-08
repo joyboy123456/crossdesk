@@ -548,7 +548,7 @@ impl CrossDeskApp {
             self.request_quit(ctx);
             return;
         }
-        if ctx.wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() {
             return;
         }
         if ctx.input_mut(|input| input.consume_key(command_only, egui::Key::W)) {
@@ -599,15 +599,17 @@ impl CrossDeskApp {
             Id::new("macos-titlebar-drag"),
             Sense::click_and_drag(),
         );
-        if response.drag_started_by(egui::PointerButton::Primary) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
         if response.double_clicked() {
             let maximized = ui
                 .ctx()
                 .input(|input| input.viewport().maximized.unwrap_or(false));
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        } else if response.is_pointer_button_down_on()
+            && ui.ctx().input(|input| input.pointer.primary_pressed())
+        {
+            // AppKit's performWindowDragWithEvent requires the initial mouse-down event.
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
     }
 
