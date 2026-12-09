@@ -42,8 +42,8 @@ jobs:
         path: |
           CrossDesk-linux-x86_64
           lan-mouse-cli-linux-x86_64
-          target/release/bundle/deb/crossdesk_*.deb
-          target/release/bundle/appimage/crossdesk_*.AppImage
+          target/release/bundle/deb/*.deb
+          target/release/bundle/appimage/*.AppImage
 
   linux-arm64-release-build:
     runs-on: ubuntu-22.04-arm
@@ -70,8 +70,8 @@ jobs:
         path: |
           CrossDesk-linux-arm64
           lan-mouse-cli-linux-arm64
-          target/release/bundle/deb/crossdesk_*.deb
-          target/release/bundle/appimage/crossdesk_*.AppImage
+          target/release/bundle/deb/*.deb
+          target/release/bundle/appimage/*.AppImage
 
   windows-release-build:
     runs-on: windows-latest
@@ -119,15 +119,17 @@ jobs:
     - name: Bundle
       run: |
         cargo bundle --release --bin crossdesk
-    - name: Zip bundle
+    - name: Package bundle
       run: |
-        cd target/release/bundle/osx
-        zip -r "crossdesk-macos-intel.zip" "CrossDesk.app"
+        (cd target/release/bundle/osx && zip -r "crossdesk-macos-intel.zip" "CrossDesk.app")
+        cp target/release/bundle/dmg/CrossDesk.dmg target/release/bundle/dmg/CrossDesk-macos-intel.dmg
     - name: Upload build artifact
       uses: actions/upload-artifact@v6
       with:
         name: crossdesk-macos-intel
-        path: target/release/bundle/osx/crossdesk-macos-intel.zip
+        path: |
+          target/release/bundle/osx/crossdesk-macos-intel.zip
+          target/release/bundle/dmg/CrossDesk-macos-intel.dmg
 
   macos-arm64-release-build:
     runs-on: macos-15
@@ -146,15 +148,17 @@ jobs:
     - name: Bundle
       run: |
         cargo bundle --release --bin crossdesk
-    - name: Zip bundle
+    - name: Package bundle
       run: |
-        cd target/release/bundle/osx
-        zip -r "crossdesk-macos-arm64.zip" "CrossDesk.app"
+        (cd target/release/bundle/osx && zip -r "crossdesk-macos-arm64.zip" "CrossDesk.app")
+        cp target/release/bundle/dmg/CrossDesk.dmg target/release/bundle/dmg/CrossDesk-macos-arm64.dmg
     - name: Upload build artifact
       uses: actions/upload-artifact@v6
       with:
         name: crossdesk-macos-arm64
-        path: target/release/bundle/osx/crossdesk-macos-arm64.zip
+        path: |
+          target/release/bundle/osx/crossdesk-macos-arm64.zip
+          target/release/bundle/dmg/CrossDesk-macos-arm64.dmg
 
   release:
     name: "Release"
@@ -175,6 +179,7 @@ jobs:
         mkdir -p release-assets
         find artifacts -type f \( \
           -name 'CrossDesk-Setup-*.exe' -o \
+          -name 'CrossDesk-macos-*.dmg' -o \
           -name 'crossdesk-*.zip' -o \
           -name 'CrossDesk-linux-*' -o \
           -name 'lan-mouse-cli-linux-*' -o \
