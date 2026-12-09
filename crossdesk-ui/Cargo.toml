@@ -21,6 +21,8 @@ lan-mouse-proto = { workspace = true }
 log = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.24.1", default-features = false }
 
 [dev-dependencies]

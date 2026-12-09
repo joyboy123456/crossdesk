@@ -320,7 +320,8 @@ impl Stream for InputCapture {
     }
 }
 
-#[async_trait]
+#[allow(clippy::double_must_use)]
+#[async_trait(?Send)]
 trait Capture: Stream<Item = Result<(Position, CaptureEvent), CaptureError>> + Unpin {
     /// create a new client with the given id
     async fn create(&mut self, pos: Position) -> Result<(), CaptureError>;
@@ -424,7 +425,7 @@ mod tests {
         }
     }
 
-    #[async_trait]
+    #[async_trait(?Send)]
     impl Capture for BufferedCapture {
         async fn create(&mut self, _: Position) -> Result<(), CaptureError> {
             Ok(())
