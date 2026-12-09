@@ -1,4 +1,4 @@
-//! Font installation, including native macOS system fonts and CJK fallback.
+//! Font installation, including native macOS/Windows system fonts and CJK fallback.
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
 use iconflow::fonts;
@@ -21,6 +21,8 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
 
     #[cfg(target_os = "macos")]
     install_macos_latin_fonts(&mut definitions);
+    #[cfg(windows)]
+    install_windows_latin_fonts(&mut definitions);
 
     if let Some(bytes) = load_cjk_font() {
         definitions.font_data.insert(
@@ -31,23 +33,22 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
             .families
             .entry(FontFamily::Proportional)
             .or_default();
-        // On macOS keep SF Pro first for crisp Latin/numeric metrics and let
-        // CJK handle Chinese glyphs; on other platforms keep CJK first so the
-        // Chinese UI avoids mixed-baseline Latin fallbacks.
-        #[cfg(target_os = "macos")]
+        // On macOS and Windows keep the native UI sans font (SF Pro / Segoe UI)
+        // first for crisp Latin/numeric metrics and let CJK handle Chinese
+        // glyphs; on Linux keep CJK first to avoid mixed-baseline fallbacks.
+        #[cfg(any(target_os = "macos", windows))]
         {
-            let insert_at = usize::from(
-                proportional
-                    .first()
-                    .is_some_and(|name| name == "crossdesk-macos-sans"),
-            );
+            let insert_at = usize::from(proportional.first().is_some_and(|name| {
+                name == "crossdesk-macos-sans" || name == "crossdesk-windows-sans"
+            }));
             proportional.insert(insert_at, "crossdesk-cjk".into());
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         proportional.insert(0, "crossdesk-cjk".into());
 
         // Keep Monospace ASCII/digits in a true monospace font (SF Mono / Menlo /
-        // Hack) and only fall back to the CJK font for non-ASCII glyphs.
+        // Cascadia Mono / Consolas / Hack) and only fall back to the CJK font
+        // for non-ASCII glyphs.
         definitions
             .families
             .entry(FontFamily::Monospace)
@@ -94,20 +95,68 @@ fn install_macos_latin_fonts(definitions: &mut FontDefinitions) {
     }
 }
 
+#[cfg(windows)]
+fn install_windows_latin_fonts(definitions: &mut FontDefinitions) {
+    let fonts_dir = windows_fonts_dir();
+    let sans_candidates = [
+        format!("{fonts_dir}\\SegUIVar.ttf"),
+        format!("{fonts_dir}\\segoeui.ttf"),
+    ];
+    if let Some(bytes) = load_first_existing_owned(&sans_candidates) {
+        definitions.font_data.insert(
+            "crossdesk-windows-sans".into(),
+            std::sync::Arc::new(FontData::from_owned(bytes)),
+        );
+        definitions
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "crossdesk-windows-sans".into());
+    }
+
+    let mono_candidates = [
+        format!("{fonts_dir}\\CascadiaMono.ttf"),
+        format!("{fonts_dir}\\consola.ttf"),
+    ];
+    if let Some(bytes) = load_first_existing_owned(&mono_candidates) {
+        definitions.font_data.insert(
+            "crossdesk-windows-mono".into(),
+            std::sync::Arc::new(FontData::from_owned(bytes)),
+        );
+        definitions
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, "crossdesk-windows-mono".into());
+    }
+}
+
+#[cfg(windows)]
+fn windows_fonts_dir() -> String {
+    let windows_root = std::env::var("WINDIR")
+        .or_else(|_| std::env::var("SystemRoot"))
+        .unwrap_or_else(|_| r"C:\Windows".to_owned());
+    format!("{windows_root}\\Fonts")
+}
+
 #[cfg(target_os = "macos")]
 fn load_first_existing(paths: &[&str]) -> Option<Vec<u8>> {
+    paths.iter().find_map(|path| std::fs::read(path).ok())
+}
+
+#[cfg(windows)]
+fn load_first_existing_owned(paths: &[String]) -> Option<Vec<u8>> {
     paths.iter().find_map(|path| std::fs::read(path).ok())
 }
 
 pub(crate) fn load_cjk_font() -> Option<Vec<u8>> {
     #[cfg(windows)]
     let candidates = {
-        let windows_root = std::env::var("WINDIR")
-            .or_else(|_| std::env::var("SystemRoot"))
-            .unwrap_or_else(|_| r"C:\Windows".to_owned());
+        let fonts_dir = windows_fonts_dir();
         [
-            Some(format!("{windows_root}\\Fonts\\msyh.ttc")),
-            Some(format!("{windows_root}\\Fonts\\msyhbd.ttc")),
+            Some(format!("{fonts_dir}\\msyh.ttc")),
+            Some(format!("{fonts_dir}\\msyhbd.ttc")),
+            Some(format!("{fonts_dir}\\simhei.ttf")),
         ]
     };
     #[cfg(target_os = "macos")]

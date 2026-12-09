@@ -884,3 +884,69 @@ fn macos_permission_banner_guides_user_to_settings() {
 
     assert_eq!(harness.state().page, Page::Settings);
 }
+
+#[test]
+fn windows_titlebar_caption_buttons_clear_header_controls_and_close() {
+    for size in [Vec2::new(760.0, 560.0), Vec2::new(960.0, 680.0)] {
+        let mut harness = Harness::builder().with_size(size).build_eframe(|cc| {
+            let mut app = CrossDeskApp::for_test(cc);
+            app.windows_chrome = true;
+            app
+        });
+        harness.step();
+
+        let min_rect = harness.get_by_role_and_label(Role::Button, "最小化").rect();
+        let max_rect = harness.get_by_role_and_label(Role::Button, "最大化").rect();
+        let close_rect = harness.get_by_role_and_label(Role::Button, "关闭").rect();
+        let add_rect = harness
+            .get_by_role_and_label(Role::Button, "添加设备")
+            .rect();
+
+        assert!(min_rect.right() <= max_rect.left() + 0.5);
+        assert!(max_rect.right() <= close_rect.left() + 0.5);
+        assert!(
+            close_rect.bottom() <= add_rect.top(),
+            "caption bar must not overlap page header actions: caption={close_rect:?}, add={add_rect:?}"
+        );
+
+        harness.get_by_role_and_label(Role::Button, "关闭").click();
+        harness.step();
+        assert!(harness.state().quit_requested);
+    }
+}
+
+/// Visual preview of the redesigned Windows frameless chrome in both themes.
+/// Run with `cargo test -p crossdesk-ui ui_preview_windows -- --ignored`.
+#[test]
+#[ignore = "writes preview images; needs a wgpu adapter"]
+fn ui_preview_windows() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/ui-preview-win");
+    std::fs::create_dir_all(&out).expect("preview dir");
+    for (theme, suffix) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
+        for (page, name) in [
+            (Page::Devices, "win-devices"),
+            (Page::Settings, "win-settings"),
+        ] {
+            let mut harness = Harness::builder()
+                .with_size(Vec2::new(1040.0, 720.0))
+                .with_theme(theme)
+                .build_eframe(|cc| {
+                    let mut app = CrossDeskApp::for_test(cc);
+                    app.windows_chrome = true;
+                    app
+                });
+            let app = harness.state_mut();
+            app.page = page;
+            app.local_hostname = "DESKTOP-WIN11".into();
+            add_active_screen(app, 1, Position::Right, "Mac-mini-M4", true);
+            add_active_screen(app, 2, Position::Left, "MacBook-Pro", false);
+            app.state.control_state = ControlState::Controlling { handle: 1 };
+            harness.run_steps(8);
+            harness
+                .render()
+                .expect("render")
+                .save(out.join(format!("{name}-{suffix}.png")))
+                .expect("save png");
+        }
+    }
+}
