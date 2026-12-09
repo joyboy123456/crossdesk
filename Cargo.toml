@@ -158,5 +158,7 @@ rdp_emulation = ["input-emulation/remote_desktop_portal"]
 name = "CrossDesk"
 icon = ["target/icon.icns", "resources/de.feschber.LanMouse.svg"]
 identifier = "app.crossdesk.CrossDesk"
-osx_info_plist_exts = ["build-aux/macos-lsui-element.plist"]
 resources = ["target/menubar-template.png"]
+
+[package.metadata.bundle.osx]
+info_plist_exts = ["build-aux/macos-lsui-element.plist"]

@@ -28,6 +28,8 @@ use lan_mouse_ipc::{ClientHandle, FrontendEvent, FrontendRequest};
 
 #[cfg(target_os = "macos")]
 use crate::macos_privacy::{self, PermissionState};
+#[cfg(windows)]
+use crate::windows_system;
 use crate::{
     bridge::{Bridge, BridgeEvent},
     model::{UiState, position_label},
@@ -42,6 +44,16 @@ const SIDEBAR_WIDTH: f32 = 216.0;
 const MACOS_TITLEBAR_INSET: f32 = 28.0;
 #[cfg(not(target_os = "macos"))]
 const MACOS_TITLEBAR_INSET: f32 = 0.0;
+/// Height of the integrated Windows 11-style caption bar when frameless chrome is active.
+const WINDOWS_TITLEBAR_HEIGHT: f32 = 32.0;
+/// Width of each Windows 11 caption button (Minimize / Maximize / Close).
+const WINDOWS_CAPTION_BUTTON_WIDTH: f32 = 46.0;
+/// Edge hit-test thickness for resizing a frameless Windows window.
+const WINDOWS_RESIZE_BORDER: f32 = 5.0;
+/// Windows 11 close-button hover red (#C42B1C).
+const WINDOWS_CLOSE_HOVER: egui::Color32 = egui::Color32::from_rgb(196, 43, 28);
+/// Windows 11 close-button pressed red (#B22719).
+const WINDOWS_CLOSE_PRESSED: egui::Color32 = egui::Color32::from_rgb(178, 39, 25);
 /// caption size for the densest sidebar text
 const CAPTION_SIZE_SMALL: f32 = 10.5;
 const THEME_STORAGE_KEY: &str = "crossdesk_theme";
@@ -82,6 +94,8 @@ pub struct CrossDeskApp {
     owns_service: bool,
     quit_requested: bool,
     selected_theme: egui::Theme,
+    /// Whether to render the frameless Windows 11 integrated titlebar chrome.
+    windows_chrome: bool,
     /// the session shown right now, and since when
     session_since: Option<(crate::model::Session, Instant)>,
     #[cfg(target_os = "macos")]
@@ -92,6 +106,10 @@ pub struct CrossDeskApp {
     last_macos_permission_poll: Instant,
     #[cfg(target_os = "macos")]
     macos_restart_required: bool,
+    #[cfg(windows)]
+    windows_autostart: bool,
+    #[cfg(windows)]
+    windows_elevated: bool,
 }
 
 impl CrossDeskApp {
@@ -168,6 +186,7 @@ impl CrossDeskApp {
             owns_service,
             quit_requested: false,
             selected_theme,
+            windows_chrome: cfg!(windows),
             session_since: None,
             #[cfg(target_os = "macos")]
             macos_permissions,
@@ -177,6 +196,10 @@ impl CrossDeskApp {
             last_macos_permission_poll: Instant::now(),
             #[cfg(target_os = "macos")]
             macos_restart_required: false,
+            #[cfg(windows)]
+            windows_autostart: windows_system::is_autostart_enabled(),
+            #[cfg(windows)]
+            windows_elevated: windows_system::is_elevated(),
         }
     }
 
@@ -496,6 +519,7 @@ impl CrossDeskApp {
             match action {
                 TrayAction::Open => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 TrayAction::Quit => self.request_quit(ctx),
@@ -503,12 +527,18 @@ impl CrossDeskApp {
         }
 
         if ctx.input(|input| input.viewport().close_requested()) && !self.quit_requested {
-            if self.tray.is_some() {
+            self.close_or_hide_window(ctx, true);
+        }
+    }
+
+    fn close_or_hide_window(&mut self, ctx: &egui::Context, from_close_request: bool) {
+        if self.tray.as_ref().is_some_and(TrayController::is_active) {
+            if from_close_request {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            } else {
-                self.request_quit(ctx);
             }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else {
+            self.request_quit(ctx);
         }
     }
 
@@ -608,6 +638,258 @@ impl CrossDeskApp {
         }
     }
 
+    fn windows_titlebar(&mut self, ui: &mut egui::Ui, window_rect: egui::Rect) {
+        let ctx = ui.ctx().clone();
+        let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+        if !maximized {
+            self.handle_windows_resize(&ctx, window_rect);
+        }
+        let buttons_width = WINDOWS_CAPTION_BUTTON_WIDTH * 3.0;
+        let caption_left = (window_rect.right() - buttons_width).max(window_rect.left());
+        let resize_inset = if maximized {
+            0.0
+        } else {
+            WINDOWS_RESIZE_BORDER
+        };
+
+        let drag_rect = egui::Rect::from_min_max(
+            egui::Pos2::new(
+                window_rect.left() + resize_inset,
+                window_rect.top() + resize_inset,
+            ),
+            egui::Pos2::new(caption_left, window_rect.top() + WINDOWS_TITLEBAR_HEIGHT),
+        );
+        if drag_rect.width() > 0.0 && drag_rect.height() > 0.0 {
+            let drag = ui.interact(
+                drag_rect,
+                Id::new("windows-titlebar-drag"),
+                Sense::click_and_drag(),
+            );
+            if drag.double_clicked() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            } else if drag.is_pointer_button_down_on()
+                && ctx.input(|input| input.pointer.primary_pressed())
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+        }
+
+        let palette = theme::palette(ui);
+        let painter = ui.painter();
+        let top = window_rect.top();
+        let hit_top = top + resize_inset;
+        let bottom = top + WINDOWS_TITLEBAR_HEIGHT;
+
+        // Minimize button
+        let min_rect = egui::Rect::from_min_max(
+            egui::Pos2::new(caption_left, top),
+            egui::Pos2::new(caption_left + WINDOWS_CAPTION_BUTTON_WIDTH, bottom),
+        );
+        let min_hit = egui::Rect::from_min_max(
+            egui::Pos2::new(min_rect.left(), hit_top),
+            min_rect.right_bottom(),
+        );
+        let min_resp = ui.interact(min_hit, Id::new("win-caption-minimize"), Sense::click());
+        min_resp
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "最小化"));
+        if min_resp.hovered() || min_resp.is_pointer_button_down_on() {
+            let fill = if min_resp.is_pointer_button_down_on() {
+                palette.border
+            } else {
+                palette.surface_raised
+            };
+            painter.rect_filled(min_rect, CornerRadius::ZERO, fill);
+        }
+        let min_color = if min_resp.hovered() {
+            palette.text
+        } else {
+            palette.text_secondary
+        };
+        let mc = min_rect.center();
+        painter.line_segment(
+            [
+                egui::Pos2::new(mc.x - 5.0, mc.y),
+                egui::Pos2::new(mc.x + 5.0, mc.y),
+            ],
+            Stroke::new(1.0, min_color),
+        );
+        if min_resp.clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+
+        // Maximize / Restore button
+        let max_rect = egui::Rect::from_min_max(
+            egui::Pos2::new(min_rect.right(), top),
+            egui::Pos2::new(min_rect.right() + WINDOWS_CAPTION_BUTTON_WIDTH, bottom),
+        );
+        let max_hit = egui::Rect::from_min_max(
+            egui::Pos2::new(max_rect.left(), hit_top),
+            max_rect.right_bottom(),
+        );
+        let max_label = if maximized { "还原" } else { "最大化" };
+        let max_resp = ui.interact(max_hit, Id::new("win-caption-maximize"), Sense::click());
+        max_resp
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, max_label));
+        let max_bg = if max_resp.is_pointer_button_down_on() {
+            Some(palette.border)
+        } else if max_resp.hovered() {
+            Some(palette.surface_raised)
+        } else {
+            None
+        };
+        if let Some(fill) = max_bg {
+            painter.rect_filled(max_rect, CornerRadius::ZERO, fill);
+        }
+        let max_color = if max_resp.hovered() {
+            palette.text
+        } else {
+            palette.text_secondary
+        };
+        let xc = max_rect.center();
+        if maximized {
+            let back = egui::Rect::from_center_size(
+                egui::Pos2::new(xc.x + 1.5, xc.y - 1.5),
+                Vec2::splat(7.5),
+            );
+            let front = egui::Rect::from_center_size(
+                egui::Pos2::new(xc.x - 1.0, xc.y + 1.0),
+                Vec2::splat(7.5),
+            );
+            painter.rect_stroke(
+                back,
+                CornerRadius::same(1),
+                Stroke::new(1.0, max_color),
+                egui::StrokeKind::Inside,
+            );
+            painter.rect_filled(front, CornerRadius::same(1), max_bg.unwrap_or(palette.bg));
+            painter.rect_stroke(
+                front,
+                CornerRadius::same(1),
+                Stroke::new(1.0, max_color),
+                egui::StrokeKind::Inside,
+            );
+        } else {
+            let box_rect = egui::Rect::from_center_size(xc, Vec2::splat(9.0));
+            painter.rect_stroke(
+                box_rect,
+                CornerRadius::same(1),
+                Stroke::new(1.0, max_color),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if max_resp.clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+
+        // Close button (Windows 11 signature red hover)
+        let close_rect = egui::Rect::from_min_max(
+            egui::Pos2::new(max_rect.right(), top),
+            egui::Pos2::new(window_rect.right(), bottom),
+        );
+        let close_hit = egui::Rect::from_min_max(
+            egui::Pos2::new(close_rect.left(), hit_top),
+            egui::Pos2::new(window_rect.right() - resize_inset, bottom),
+        );
+        let close_resp = ui.interact(close_hit, Id::new("win-caption-close"), Sense::click());
+        close_resp
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "关闭"));
+        if close_resp.is_pointer_button_down_on() {
+            painter.rect_filled(close_rect, CornerRadius::ZERO, WINDOWS_CLOSE_PRESSED);
+        } else if close_resp.hovered() {
+            painter.rect_filled(close_rect, CornerRadius::ZERO, WINDOWS_CLOSE_HOVER);
+        }
+        let close_color = if close_resp.hovered() || close_resp.is_pointer_button_down_on() {
+            egui::Color32::WHITE
+        } else {
+            palette.text_secondary
+        };
+        let cc = close_rect.center();
+        painter.line_segment(
+            [
+                egui::Pos2::new(cc.x - 4.5, cc.y - 4.5),
+                egui::Pos2::new(cc.x + 4.5, cc.y + 4.5),
+            ],
+            Stroke::new(1.1, close_color),
+        );
+        painter.line_segment(
+            [
+                egui::Pos2::new(cc.x + 4.5, cc.y - 4.5),
+                egui::Pos2::new(cc.x - 4.5, cc.y + 4.5),
+            ],
+            Stroke::new(1.1, close_color),
+        );
+        if close_resp.clicked() {
+            self.close_or_hide_window(&ctx, false);
+        }
+
+        // Crisp 1px outer border when windowed so the frameless window stands out.
+        if !maximized {
+            painter.rect_stroke(
+                window_rect,
+                CornerRadius::ZERO,
+                Stroke::new(1.0, palette.border_strong.gamma_multiply(0.75)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+
+    fn handle_windows_resize(&self, ctx: &egui::Context, window_rect: egui::Rect) {
+        if self.has_open_modal() {
+            return;
+        }
+        let Some(pos) = ctx.input(|input| input.pointer.hover_pos()) else {
+            return;
+        };
+
+        let left = pos.x <= window_rect.left() + WINDOWS_RESIZE_BORDER;
+        let right = pos.x >= window_rect.right() - WINDOWS_RESIZE_BORDER;
+        let top = pos.y <= window_rect.top() + WINDOWS_RESIZE_BORDER;
+        let bottom = pos.y >= window_rect.bottom() - WINDOWS_RESIZE_BORDER;
+
+        let direction = match (left, right, top, bottom) {
+            (true, false, true, false) => Some((
+                egui::ResizeDirection::NorthWest,
+                egui::CursorIcon::ResizeNwSe,
+            )),
+            (false, true, true, false) => Some((
+                egui::ResizeDirection::NorthEast,
+                egui::CursorIcon::ResizeNeSw,
+            )),
+            (true, false, false, true) => Some((
+                egui::ResizeDirection::SouthWest,
+                egui::CursorIcon::ResizeNeSw,
+            )),
+            (false, true, false, true) => Some((
+                egui::ResizeDirection::SouthEast,
+                egui::CursorIcon::ResizeNwSe,
+            )),
+            (true, false, false, false) => Some((
+                egui::ResizeDirection::West,
+                egui::CursorIcon::ResizeHorizontal,
+            )),
+            (false, true, false, false) => Some((
+                egui::ResizeDirection::East,
+                egui::CursorIcon::ResizeHorizontal,
+            )),
+            (false, false, true, false) => Some((
+                egui::ResizeDirection::North,
+                egui::CursorIcon::ResizeVertical,
+            )),
+            (false, false, false, true) => Some((
+                egui::ResizeDirection::South,
+                egui::CursorIcon::ResizeVertical,
+            )),
+            _ => None,
+        };
+
+        if let Some((dir, cursor)) = direction {
+            ctx.set_cursor_icon(cursor);
+            if ctx.input(|input| input.pointer.primary_pressed()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+            }
+        }
+    }
+
     fn request_quit(&mut self, ctx: &egui::Context) {
         if self.quit_requested {
             return;
@@ -674,15 +956,17 @@ impl eframe::App for CrossDeskApp {
             Self::macos_titlebar_drag_strip(ui, window_rect);
 
             let height = ui.available_height();
+            let content_top_inset = if self.windows_chrome {
+                10.0 + WINDOWS_TITLEBAR_HEIGHT
+            } else {
+                18.0 + (MACOS_TITLEBAR_INSET * 0.35)
+            };
             ui.horizontal(|ui| {
                 self.side_nav(ui, height);
 
                 let available = ui.available_rect_before_wrap();
                 let content_rect = egui::Rect::from_min_max(
-                    egui::Pos2::new(
-                        available.left() + 12.0,
-                        available.top() + 18.0 + (MACOS_TITLEBAR_INSET * 0.35),
-                    ),
+                    egui::Pos2::new(available.left() + 12.0, available.top() + content_top_inset),
                     egui::Pos2::new(available.right() - 12.0, available.bottom() - 18.0),
                 );
                 let mut content = ui.new_child(
@@ -720,6 +1004,10 @@ impl eframe::App for CrossDeskApp {
                         }
                     });
             });
+
+            if self.windows_chrome {
+                self.windows_titlebar(ui, window_rect);
+            }
         });
 
         let ctx = ui.ctx().clone();

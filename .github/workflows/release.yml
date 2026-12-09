@@ -159,6 +159,7 @@ jobs:
   release:
     name: "Release"
     needs: [windows-release-build, linux-release-build, linux-arm64-release-build, macos-release-build, macos-arm64-release-build]
+    if: ${{ always() && !cancelled() && (needs.windows-release-build.result == 'success' || needs.macos-release-build.result == 'success' || needs.macos-arm64-release-build.result == 'success' || needs.linux-release-build.result == 'success' || needs.linux-arm64-release-build.result == 'success') }}
     runs-on: "ubuntu-latest"
     # creating a release writes to the repository; without this the job fails
     # with a 403 wherever the default token is read-only
@@ -167,6 +168,20 @@ jobs:
     steps:
     - name: Download build artifacts
       uses: actions/download-artifact@v4
+      with:
+        path: artifacts
+    - name: Collect release files
+      run: |
+        mkdir -p release-assets
+        find artifacts -type f \( \
+          -name 'CrossDesk-Setup-*.exe' -o \
+          -name 'crossdesk-*.zip' -o \
+          -name 'CrossDesk-linux-*' -o \
+          -name 'lan-mouse-cli-linux-*' -o \
+          -name '*.deb' -o \
+          -name '*.AppImage' \
+        \) -exec cp {} release-assets/ \;
+        ls -la release-assets
     - name: Get short SHA
       id: vars
       run: echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
@@ -179,19 +194,7 @@ jobs:
         name: ${{ format('{0}-{1}', github.event.inputs.name || github.ref_name, steps.vars.outputs.short_sha) }}
         prerelease: true
         generate_release_notes: true
-        files: |
-          crossdesk-linux-x86_64/CrossDesk-linux-x86_64
-          crossdesk-linux-x86_64/lan-mouse-cli-linux-x86_64
-          crossdesk-linux-x86_64/target/release/bundle/deb/crossdesk_*.deb
-          crossdesk-linux-x86_64/target/release/bundle/appimage/crossdesk_*.AppImage
-          crossdesk-linux-arm64/CrossDesk-linux-arm64
-          crossdesk-linux-arm64/lan-mouse-cli-linux-arm64
-          crossdesk-linux-arm64/target/release/bundle/deb/crossdesk_*.deb
-          crossdesk-linux-arm64/target/release/bundle/appimage/crossdesk_*.AppImage
-          crossdesk-macos-intel/crossdesk-macos-intel.zip
-          crossdesk-macos-arm64/crossdesk-macos-arm64.zip
-          crossdesk-windows-x86_64/crossdesk-windows-x86_64.zip
-          crossdesk-windows-x86_64/CrossDesk-Setup-x86_64.exe
+        files: release-assets/*
     - name: Create Tagged Release
       if: startsWith(github.ref, 'refs/tags/')
       uses: softprops/action-gh-release@v2
@@ -199,16 +202,4 @@ jobs:
         token: ${{ secrets.GITHUB_TOKEN }}
         name: ${{ github.ref_name }}
         generate_release_notes: true
-        files: |
-          crossdesk-linux-x86_64/CrossDesk-linux-x86_64
-          crossdesk-linux-x86_64/lan-mouse-cli-linux-x86_64
-          crossdesk-linux-x86_64/target/release/bundle/deb/crossdesk_*.deb
-          crossdesk-linux-x86_64/target/release/bundle/appimage/crossdesk_*.AppImage
-          crossdesk-linux-arm64/CrossDesk-linux-arm64
-          crossdesk-linux-arm64/lan-mouse-cli-linux-arm64
-          crossdesk-linux-arm64/target/release/bundle/deb/crossdesk_*.deb
-          crossdesk-linux-arm64/target/release/bundle/appimage/crossdesk_*.AppImage
-          crossdesk-macos-intel/crossdesk-macos-intel.zip
-          crossdesk-macos-arm64/crossdesk-macos-arm64.zip
-          crossdesk-windows-x86_64/crossdesk-windows-x86_64.zip
-          crossdesk-windows-x86_64/CrossDesk-Setup-x86_64.exe
+        files: release-assets/*
