@@ -162,3 +162,12 @@ resources = ["target/menubar-template.png"]
 
 [package.metadata.bundle.osx]
 info_plist_exts = ["build-aux/macos-lsui-element.plist"]
+
+[package.metadata.bundle.bin.crossdesk]
+name = "CrossDesk"
+icon = ["target/icon.icns", "resources/de.feschber.LanMouse.svg"]
+identifier = "app.crossdesk.CrossDesk"
+resources = ["target/menubar-template.png"]
+
+[package.metadata.bundle.bin.crossdesk.osx]
+info_plist_exts = ["build-aux/macos-lsui-element.plist"]
