@@ -1190,7 +1190,7 @@ async fn request_release(
     .map_err(|_| CaptureError::MacosReleaseTimedOut)?
 }
 
-#[async_trait]
+#[async_trait(?Send)]
 impl Capture for MacOSInputCapture {
     async fn create(&mut self, pos: Position) -> Result<(), CaptureError> {
         log::debug!("creating capture, {pos}");

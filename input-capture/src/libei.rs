@@ -576,7 +576,7 @@ async fn handle_ei_event(
     Ok(())
 }
 
-#[async_trait]
+#[async_trait(?Send)]
 impl PlatformInputCapture for LibeiInputCapture {
     async fn create(&mut self, pos: Position) -> Result<(), CaptureError> {
         let _ = self

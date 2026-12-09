@@ -344,6 +344,7 @@ fn tracks_pressed_key(key: u32) -> bool {
         // every later toggle until the control session is destroyed.
         return false;
     }
+    let _ = key;
     true
 }
 
@@ -365,6 +366,7 @@ fn reconcile_pressed_modifiers(pressed_keys: &mut HashSet<u32>, active: u32) {
     });
 }
 
+#[allow(clippy::double_must_use)]
 #[async_trait]
 trait Emulation: Send {
     async fn consume(
