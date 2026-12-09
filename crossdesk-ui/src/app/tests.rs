@@ -875,11 +875,13 @@ fn keyboard_shortcuts_navigate_pages_and_close_modals() {
 fn macos_permission_banner_guides_user_to_settings() {
     let mut harness = app_harness();
     harness.state_mut().macos_permissions.accessibility = false;
+    harness.state_mut().last_macos_permission_poll = Instant::now();
     harness.step();
 
     assert_eq!(harness.state().macos_settings_badge(), Some((1, true)));
     harness.get_by_label("辅助功能");
     harness.get_by_label("前往设置").click();
+    harness.state_mut().last_macos_permission_poll = Instant::now();
     harness.step();
 
     assert_eq!(harness.state().page, Page::Settings);
