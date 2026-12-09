@@ -15,7 +15,7 @@ pub use error::{CaptureCreationError, CaptureError, InputCaptureError};
 
 pub mod error;
 
-#[cfg(feature = "metrics")]
+#[cfg(all(feature = "metrics", any(target_os = "macos", windows)))]
 mod observability;
 
 #[cfg(libei)]
