@@ -35,8 +35,30 @@ type ConnectionWriter = WriteHalf<UnixStream>;
 type ConnectionWriter = WriteHalf<TcpStream>;
 
 enum ConnectionInput {
-    Line(ConnectionId, Result<String, std::io::Error>),
+    Line(ConnectionId, String),
     Closed(ConnectionId),
+}
+
+fn connection_input(
+    id: ConnectionId,
+    lines: impl Stream<Item = std::io::Result<String>> + Send + 'static,
+) -> ConnectionLineStream {
+    // Windows can keep returning WSAECONNRESET on every poll. Drop the
+    // reader after the first I/O error, but keep parsing errors recoverable.
+    lines
+        .take_while(move |line| {
+            if let Err(error) = line {
+                log::debug!("frontend {id} disconnected: {error}");
+            }
+            futures::future::ready(line.is_ok())
+        })
+        .filter_map(move |line| {
+            futures::future::ready(line.ok().map(|s| ConnectionInput::Line(id, s)))
+        })
+        .chain(futures::stream::once(
+            async move { ConnectionInput::Closed(id) },
+        ))
+        .boxed()
 }
 
 #[derive(Default)]
@@ -186,9 +208,7 @@ impl Stream for AsyncFrontendListener {
         loop {
             match self.line_streams.poll_next_unpin(cx) {
                 Poll::Ready(Some(ConnectionInput::Line(connection_id, line))) => {
-                    let request = line
-                        .map_err(IpcError::from)
-                        .and_then(|line| serde_json::from_str(&line).map_err(IpcError::from));
+                    let request = serde_json::from_str(&line).map_err(IpcError::from);
                     if let Ok(request) = &request {
                         if let Some(connection) = self.connections.get_mut(&connection_id) {
                             connection.capabilities.observe(request);
@@ -210,12 +230,7 @@ impl Stream for AsyncFrontendListener {
             let (rx, tx) = tokio::io::split(stream);
             let buf_reader = BufReader::new(rx);
             let lines = buf_reader.lines();
-            let lines = LinesStream::new(lines)
-                .map(move |line| ConnectionInput::Line(connection_id, line))
-                .chain(futures::stream::once(async move {
-                    ConnectionInput::Closed(connection_id)
-                }))
-                .boxed();
+            let lines = connection_input(connection_id, LinesStream::new(lines));
             self.line_streams.push(lines);
             self.connections.insert(
                 connection_id,
@@ -238,6 +253,34 @@ impl Stream for AsyncFrontendListener {
 mod tests {
     use super::*;
     use crate::{ControlMode, ControlState, Status};
+
+    #[test]
+    fn reset_ends_only_the_failed_reader_and_emits_one_close() {
+        futures::executor::block_on(async {
+            let errors = futures::stream::repeat_with(|| Err(ErrorKind::ConnectionReset.into()));
+            let mut broken = connection_input(1, errors);
+            assert!(matches!(
+                broken.next().await,
+                Some(ConnectionInput::Closed(1))
+            ));
+            assert!(broken.next().await.is_none());
+            let mut healthy = connection_input(
+                2,
+                futures::stream::iter([Ok("invalid".into()), Ok("\"Sync\"".into())]),
+            );
+            assert!(matches!(
+                healthy.next().await,
+                Some(ConnectionInput::Line(2, _))
+            ));
+            assert!(
+                matches!(healthy.next().await, Some(ConnectionInput::Line(2, s)) if s == "\"Sync\"")
+            );
+            assert!(matches!(
+                healthy.next().await,
+                Some(ConnectionInput::Closed(2))
+            ));
+        });
+    }
 
     #[test]
     fn control_events_require_an_explicit_capability_request() {

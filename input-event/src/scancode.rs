@@ -849,3 +849,14 @@ impl TryFrom<Windows> for Linux {
         }
     }
 }
+
+/// XKB modifier bits for physical, non-locking keys on the wire.
+pub fn held_modifier_mask(key: Linux) -> u32 {
+    match key {
+        Linux::KeyLeftShift | Linux::KeyRightShift => 1,
+        Linux::KeyLeftCtrl | Linux::KeyRightCtrl => 1 << 2,
+        Linux::KeyLeftAlt | Linux::KeyRightalt => 1 << 3,
+        Linux::KeyLeftMeta | Linux::KeyRightmeta => 1 << 6,
+        _ => 0,
+    }
+}

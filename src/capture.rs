@@ -459,6 +459,8 @@ impl CaptureTask {
     ) -> Result<(), InputCaptureError> {
         let mut heartbeat = tokio::time::interval(MODIFIER_HEARTBEAT_INTERVAL);
         let mut handoff_tick = tokio::time::interval(ENTER_RETRY_INTERVAL);
+        let mut reconnect = tokio::time::interval(Duration::from_secs(5));
+        reconnect.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // skip the immediate first tick — no events have been captured yet
         heartbeat.tick().await;
         handoff_tick.tick().await;
@@ -562,6 +564,9 @@ impl CaptureTask {
                     Some(CaptureRequest::Create(h, p, t)) => {
                         self.add_capture(h, p, t);
                         capture.create(h, p).await?;
+                        if t == CaptureType::Default {
+                            self.conn.preconnect(h).await;
+                        }
                     }
                     Some(CaptureRequest::Destroy(h)) => {
                         self.remove_capture(h);
@@ -585,6 +590,13 @@ impl CaptureTask {
                     }
                     Some(CaptureRequest::SetClipboard { text, broadcast }) => {
                         self.update_clipboard(text, broadcast).await;
+                    }
+                },
+                _ = reconnect.tick() => {
+                    for &(handle, _, kind) in &self.captures {
+                        if kind == CaptureType::Default {
+                            self.conn.preconnect(handle).await;
+                        }
                     }
                 },
                 _ = heartbeat.tick() => {

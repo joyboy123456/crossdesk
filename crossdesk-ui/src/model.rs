@@ -15,6 +15,17 @@ pub struct UiClient {
     pub state: ClientState,
 }
 
+impl UiClient {
+    pub fn display_name(&self) -> String {
+        self.config
+            .hostname
+            .clone()
+            .or_else(|| self.state.active_addr.map(|addr| addr.ip().to_string()))
+            .or_else(|| self.config.fix_ips.first().map(ToString::to_string))
+            .unwrap_or_else(|| "未命名设备".into())
+    }
+}
+
 /// Who drives whom right now, resolved against the device list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Session {
@@ -53,6 +64,7 @@ impl Session {
 
 #[derive(Default)]
 pub struct UiState {
+    pub controllers: BTreeMap<SocketAddr, String>,
     pub clients: BTreeMap<ClientHandle, UiClient>,
     pub authorized: HashMap<String, String>,
     pub pending_authorizations: Vec<String>,
@@ -122,10 +134,13 @@ impl UiState {
                     self.pending_authorizations.push(fingerprint);
                 }
             }
-            FrontendEvent::Error(_)
-            | FrontendEvent::DeviceConnected { .. }
-            | FrontendEvent::DeviceEntered { .. }
-            | FrontendEvent::IncomingDisconnected(_) => {}
+            FrontendEvent::DeviceConnected { addr, fingerprint } => {
+                self.controllers.insert(addr, fingerprint);
+            }
+            FrontendEvent::IncomingDisconnected(addr) => {
+                self.controllers.remove(&addr);
+            }
+            FrontendEvent::Error(_) | FrontendEvent::DeviceEntered { .. } => {}
         }
     }
 
@@ -155,7 +170,7 @@ impl UiState {
                 peer: self
                     .clients
                     .get(handle)
-                    .and_then(|client| client.config.hostname.clone())
+                    .map(UiClient::display_name)
                     .unwrap_or_else(|| format!("设备 #{handle}")),
             },
             ControlState::ControlledBy { addr, fingerprint } => {

@@ -135,6 +135,7 @@ enum EmulationRequest {
     Reenable,
     Release(SocketAddr, Option<f64>),
     Disconnect(SocketAddr),
+    Revoke(SocketAddr),
     SetAcceptingControl(bool),
     ChangePort(u16),
     SetClipboard {
@@ -187,6 +188,14 @@ impl Emulation {
             &self.request_tx,
             "controller disconnect",
             EmulationRequest::Disconnect(addr),
+        );
+    }
+
+    pub(crate) fn revoke(&self, addr: SocketAddr) {
+        send(
+            &self.request_tx,
+            "revoke controller",
+            EmulationRequest::Revoke(addr),
         );
     }
 
@@ -263,6 +272,11 @@ impl ListenTask {
             select! {
                 e = self.listener.next() => {match e {
                     Some(ListenEvent::Msg { event, addr, received_at }) => {
+                        if !self.control_arbiter.allows_incoming() {
+                            self.finish_incoming(addr);
+                            self.listener.close_peer(addr).await;
+                            continue;
+                        }
                         last_response.insert(addr, Instant::now());
                         match event {
                             WireEvent::ClipboardText(text) => {
@@ -328,7 +342,16 @@ impl ListenTask {
                                             );
                                         }
                                     }
-                                    ProtoEvent::Ping => self.listener.reply(addr, ProtoEvent::Pong(self.emulation_proxy.emulation_active.get())).await,
+                                    ProtoEvent::Ping => {
+                                        let alive = self.emulation_proxy.emulation_active.get();
+                                        #[cfg(windows)]
+                                        if self.listener.peer_supports(addr, lan_mouse_proto::CAPABILITY_DISPLAY_SIZE) {
+                                            let (width, height) = input_emulation::desktop_size();
+                                            self.listener.reply(addr, ProtoEvent::PongDisplay { alive, width, height }).await;
+                                            continue;
+                                        }
+                                        self.listener.reply(addr, ProtoEvent::Pong(alive)).await;
+                                    }
                                     ProtoEvent::Hello { commit, capabilities } => {
                                         self.listener.set_peer_capabilities(addr, capabilities);
                                         self.listener.reply(addr, ProtoEvent::Hello {
@@ -337,7 +360,7 @@ impl ListenTask {
                                                 | CAPABILITY_ENTER_POSITION
                                                 | CAPABILITY_CONTROL_SESSION,
                                         }).await;
-                                        if capabilities & CAPABILITY_CLIPBOARD_TEXT != 0 {
+                                        if self.control_arbiter.allows_reverse_clipboard() && capabilities & CAPABILITY_CLIPBOARD_TEXT != 0 {
                                             if let Some(text) = self.clipboard_text.as_deref() {
                                                 self.listener.send_clipboard(addr, text).await;
                                             }
@@ -350,10 +373,15 @@ impl ListenTask {
                         }
                     }
                     Some(ListenEvent::Accept { addr, fingerprint }) => {
+                        if !self.control_arbiter.allows_incoming() {
+                            self.listener.close_peer(addr).await;
+                            continue;
+                        }
+                        last_response.insert(addr, Instant::now());
                         send(&self.event_tx, "peer connected", EmulationEvent::Connected { addr, fingerprint });
                     }
                     Some(ListenEvent::Rejected { fingerprint }) => {
-                        if rejected_connections.insert(fingerprint.clone(), Instant::now())
+                        if self.control_arbiter.allows_incoming() && rejected_connections.insert(fingerprint.clone(), Instant::now())
                             .is_none_or(|i| i.elapsed() >= REJECTED_REPORT_INTERVAL) {
                                 send(&self.event_tx, "connection attempt", EmulationEvent::ConnectionAttempt { fingerprint });
                             }
@@ -422,6 +450,13 @@ impl ListenTask {
                             },
                         );
                     }
+                    Some(EmulationRequest::Revoke(addr)) => {
+                        self.finish_incoming(addr);
+                        self.pending_leaves.remove(&addr);
+                        last_response.remove(&addr);
+                        self.listener.close_peer(addr).await;
+                        send(&self.event_tx, "peer revoked", EmulationEvent::Disconnected { addr });
+                    }
                     Some(EmulationRequest::Disconnect(addr)) => {
                         let session = self
                             .entered
@@ -456,7 +491,7 @@ impl ListenTask {
                     }
                     Some(EmulationRequest::SetClipboard { text, broadcast }) => {
                         self.clipboard_text = text;
-                        if broadcast {
+                        if broadcast && self.control_arbiter.allows_reverse_clipboard() {
                             if let Some(text) = self.clipboard_text.as_deref() {
                                 self.listener.broadcast_clipboard(text).await;
                             }

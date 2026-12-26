@@ -41,6 +41,44 @@ impl CrossDeskApp {
         #[cfg(target_os = "macos")]
         self.macos_permission_banner(ui);
 
+        if self.state.control_mode == lan_mouse_ipc::ControlMode::ReceiveOnly {
+            theme::section_label(ui, "单向控制 · 主控电脑 → 本机");
+            theme::full_card(ui, theme::group_frame(ui), |ui| {
+                theme::group_row(
+                    ui,
+                    &format!("被控端 · {}（本机）", self.local_hostname),
+                    Some("只接收键鼠和剪贴板，不向主控端发送"),
+                    |_| {},
+                );
+                if self.state.controllers.is_empty() {
+                    theme::group_divider(ui);
+                    theme::group_row(
+                        ui,
+                        "等待主控端连接",
+                        Some("首次连接请在「授权」中核对指纹，无需反向添加"),
+                        |_| {},
+                    );
+                }
+                for (addr, key) in &self.state.controllers {
+                    theme::group_divider(ui);
+                    let name = self
+                        .state
+                        .authorized
+                        .get(key)
+                        .map(String::as_str)
+                        .unwrap_or("已授权设备");
+                    theme::group_row(
+                        ui,
+                        &format!("主控端 · {name}"),
+                        Some(&addr.ip().to_string()),
+                        |ui| {
+                            theme::status_badge(ui, theme::palette(ui).success, "已连接");
+                        },
+                    );
+                }
+            });
+            return;
+        }
         self.screen_layout(ui);
         ui.add_space(8.0);
 
@@ -171,13 +209,13 @@ impl CrossDeskApp {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.label(
-                        RichText::new("还没有已配置的设备")
+                        RichText::new("要用本机键鼠控制其他电脑？")
                             .size(14.0)
                             .strong()
                             .color(palette.text),
                     );
                     ui.label(
-                        RichText::new("在另一台电脑上启动 CrossDesk，再扫描局域网把它加进来")
+                        RichText::new("只接收控制时无需添加设备，在「授权」中批准即可")
                             .size(theme::CAPTION_SIZE + 1.0)
                             .color(palette.text_muted),
                     );
@@ -292,7 +330,7 @@ impl CrossDeskApp {
             if response.dragged() {
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             }
-            let device_name = client.config.hostname.as_deref().unwrap_or("未命名设备");
+            let device_name = client.display_name();
             let accessibility_label = format!("拖动 {device_name} 调整屏幕方向");
             response.widget_info(|| {
                 WidgetInfo::labeled(WidgetType::Button, true, accessibility_label.clone())
@@ -380,7 +418,12 @@ impl CrossDeskApp {
                 drag_enabled: false,
                 drag_hovered: false,
                 dragging: false,
-                role: session::local_role(&session).map(|role| (role, session_color)),
+                role: session::local_role(&session)
+                    .map(|role| (role, session_color))
+                    .or_else(|| {
+                        (self.state.control_mode == lan_mouse_ipc::ControlMode::SendOnly)
+                            .then_some((Role::Controller, palette.accent))
+                    }),
             },
             ui,
         );
@@ -398,7 +441,7 @@ impl CrossDeskApp {
                 visual_rect,
                 ScreenPresentation {
                     number: &format!("屏幕 {}", self.state.next_screen_number(client.handle)),
-                    name: client.config.hostname.as_deref().unwrap_or("未命名设备"),
+                    name: &client.display_name(),
                     online: client.state.alive,
                     local: false,
                     selected: self.selected == Some(client.handle),
@@ -407,7 +450,11 @@ impl CrossDeskApp {
                     drag_hovered: response.hovered(),
                     dragging: response.dragged(),
                     role: session::peer_role(&session, client.handle)
-                        .map(|role| (role, session_color)),
+                        .map(|role| (role, session_color))
+                        .or_else(|| {
+                            (self.state.control_mode == lan_mouse_ipc::ControlMode::SendOnly)
+                                .then_some((Role::Controlled, palette.text_secondary))
+                        }),
                 },
                 ui,
             );
@@ -594,12 +641,10 @@ impl CrossDeskApp {
                         let name = ui
                             .add(
                                 egui::Label::new(
-                                    RichText::new(
-                                        client.config.hostname.as_deref().unwrap_or("未命名设备"),
-                                    )
-                                    .size(14.0)
-                                    .strong()
-                                    .color(palette.text),
+                                    RichText::new(client.display_name())
+                                        .size(14.0)
+                                        .strong()
+                                        .color(palette.text),
                                 )
                                 .sense(Sense::click()),
                             )

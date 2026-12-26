@@ -183,6 +183,52 @@ fn control_mode_selector_sends_persistent_setting_request() {
 }
 
 #[test]
+fn receiver_shows_its_controller_without_offering_reverse_controls() {
+    let mut h = app_harness();
+    let addr = "192.0.2.10:5555".parse().unwrap();
+    let fingerprint = "aa:bb".to_string();
+    h.state_mut()
+        .apply_frontend_event(FrontendEvent::ControlMode(ControlMode::ReceiveOnly));
+    h.state_mut()
+        .apply_frontend_event(FrontendEvent::DeviceConnected {
+            addr,
+            fingerprint: fingerprint.clone(),
+        });
+    h.run_steps(2);
+    h.get_by_label("本机是被控端");
+    h.get_by_label("主控已连接");
+    h.get_by_label("192.0.2.10");
+    assert!(h.query_by_label("添加设备").is_none());
+    assert!(h.query_by_label("扫描局域网").is_none());
+    let ctx = h.ctx.clone();
+    h.state_mut().open_scanner(&ctx);
+    assert!(h.state().scan.is_none());
+    h.state_mut().state.control_state = ControlState::ControlledBy { addr, fingerprint };
+    h.run_steps(2);
+    h.get_by_label("被控制中");
+    h.get_by_role_and_label(Role::Button, "立即断开");
+    h.state_mut().state.control_state = ControlState::ReadyToReceive;
+    h.state_mut()
+        .apply_frontend_event(FrontendEvent::IncomingDisconnected(addr));
+    h.run_steps(2);
+    h.get_by_label("等待主控端连接");
+}
+
+#[test]
+fn controller_identifies_an_ip_only_peer() {
+    let mut h = app_harness();
+    h.state_mut().state.control_mode = ControlMode::SendOnly;
+    add_active_screen(h.state_mut(), 2, Position::Right, "peer", true);
+    let client = h.state_mut().state.clients.get_mut(&2).unwrap();
+    client.config.hostname = None;
+    client.config.fix_ips = vec!["192.0.2.11".parse().unwrap()];
+    h.state_mut().state.control_state = ControlState::Controlling { handle: 2 };
+    h.run_steps(2);
+    h.get_by_label("本机是主控端");
+    h.get_by_label("正在控制 192.0.2.11");
+}
+
+#[test]
 fn controlled_by_banner_resolves_authorized_name_and_requests_disconnect() {
     let mut harness = app_harness();
     let addr = "192.168.1.42:4242".parse().expect("valid socket address");
@@ -315,8 +361,9 @@ fn device_editor_selects_direction_and_sends_complete_create() {
 }
 
 #[test]
-fn scan_dialog_lists_found_devices_and_prefills_editor() {
+fn scan_connects_in_one_click_without_replacing_an_active_screen() {
     let mut harness = app_harness();
+    add_active_screen(harness.state_mut(), 7, Position::Right, "existing", true);
     harness
         .get_by_role_and_label(Role::Button, "添加设备")
         .click();
@@ -335,14 +382,20 @@ fn scan_dialog_lists_found_devices_and_prefills_editor() {
     harness.step();
 
     harness.get_by_label("mac-mini");
-    harness.get_by_role_and_label(Role::Button, "添加").click();
+    harness.get_by_role_and_label(Role::Button, "连接").click();
     harness.step();
 
     assert!(harness.state().scan.is_none());
-    let editor = harness.state().editor.as_ref().expect("editor is open");
-    assert_eq!(editor.draft.hostname, "mac-mini");
-    assert_eq!(editor.draft.ips, "192.168.1.42");
-    assert_eq!(editor.draft.port, lan_mouse_ipc::DEFAULT_PORT.to_string());
+    assert!(harness.state().editor.is_none());
+    let Some(FrontendRequest::CreateConfigured { config, active }) =
+        harness.state().bridge.try_test_request()
+    else {
+        panic!("expected a connection request");
+    };
+    assert!(active);
+    assert_eq!(config.pos, Position::Left);
+    assert_eq!(config.hostname.as_deref(), Some("mac-mini"));
+    assert_eq!(config.fix_ips[0].to_string(), "192.168.1.42");
 }
 
 #[test]
@@ -368,16 +421,16 @@ fn scan_distinguishes_a_namesake_and_connects_by_ip_only() {
     scan.inject(ScanEvent::Finished);
     harness.step();
     harness.get_by_label("本机");
-    harness.get_by_role_and_label(Role::Button, "添加").click();
+    harness.get_by_role_and_label(Role::Button, "连接").click();
     harness.step();
-    let config = harness
-        .state()
-        .editor
-        .as_ref()
-        .unwrap()
-        .draft
-        .validate()
-        .unwrap();
+    let Some(FrontendRequest::CreateConfigured {
+        config,
+        active: true,
+    }) = harness.state().bridge.try_test_request()
+    else {
+        panic!("expected active client")
+    };
+    assert_eq!(config.pos, Position::Right);
     assert_eq!(config.hostname, None);
     assert_eq!(config.fix_ips, vec![remote]);
 }
@@ -413,14 +466,14 @@ fn scan_dialog_marks_known_and_local_devices_without_add_button() {
     harness.get_by_label("本机");
     assert!(
         harness
-            .query_by_role_and_label(Role::Button, "添加")
+            .query_by_role_and_label(Role::Button, "连接")
             .is_none(),
         "known and local devices must not offer an add button"
     );
 }
 
 #[test]
-fn authorization_approval_populates_form_and_sends_request() {
+fn approval_sends_only_the_selected_fingerprint_immediately() {
     let mut harness = app_harness();
     harness.state_mut().page = Page::Authorization;
     harness
@@ -432,8 +485,22 @@ fn authorization_approval_populates_form_and_sends_request() {
 
     harness.get_by_role_and_label(Role::Button, "批准").click();
     harness.step();
-    assert_eq!(harness.state().auth_fingerprint, "aa:bb:cc");
+    assert!(harness.state().state.pending_authorizations.is_empty());
+    assert_eq!(
+        harness.state().bridge.try_test_request(),
+        Some(FrontendRequest::AuthorizeKey(
+            "设备 aa:bb:cc".into(),
+            "aa:bb:cc".into()
+        ))
+    );
+}
 
+#[test]
+fn manual_authorization_keeps_the_custom_name() {
+    let mut harness = app_harness();
+    harness.state_mut().page = Page::Authorization;
+    harness.state_mut().auth_fingerprint = "aa:bb:cc".into();
+    harness.step();
     harness
         .get_by_role_and_label(Role::TextInput, "设备名称")
         .focus();

@@ -43,6 +43,14 @@ impl ControlArbiter {
         self.permissions.store(permissions(mode), Ordering::Release);
     }
 
+    pub(crate) fn allows_incoming(&self) -> bool {
+        self.permissions.load(Ordering::Acquire) & ALLOW_INCOMING != 0
+    }
+
+    pub(crate) fn allows_reverse_clipboard(&self) -> bool {
+        self.permissions.load(Ordering::Acquire) == permissions(ControlMode::Bidirectional)
+    }
+
     pub(crate) fn try_acquire_outgoing(&self) -> bool {
         self.try_acquire(OUTGOING, ALLOW_OUTGOING)
     }
@@ -247,6 +255,20 @@ mod tests {
         arbiter.set_mode(ControlMode::SendOnly);
         assert!(!arbiter.try_acquire_incoming());
         assert!(arbiter.try_acquire_outgoing());
+    }
+
+    #[test]
+    fn one_way_roles_never_admit_reverse_clipboard_or_input() {
+        let gate = ControlArbiter::new(ControlMode::SendOnly);
+        assert!(!gate.allows_incoming());
+        assert!(!gate.try_acquire_incoming());
+        assert!(!gate.allows_reverse_clipboard());
+        gate.set_mode(ControlMode::ReceiveOnly);
+        assert!(gate.allows_incoming());
+        assert!(!gate.try_acquire_outgoing());
+        assert!(!gate.allows_reverse_clipboard());
+        gate.set_mode(ControlMode::Bidirectional);
+        assert!(gate.allows_reverse_clipboard());
     }
 
     #[test]

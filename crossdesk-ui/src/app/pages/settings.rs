@@ -83,7 +83,11 @@ impl CrossDeskApp {
         theme::full_card(ui, theme::group_frame(ui), |ui| {
             let mut enabled = self.state.clipboard_enabled;
             let description = if self.state.clipboard_available {
-                "在设备之间自动同步复制的文本"
+                match self.state.control_mode {
+                    ControlMode::SendOnly => "仅向被控端发送，不读取对方剪贴板",
+                    ControlMode::ReceiveOnly => "仅接收主控端文本，不回传本机内容",
+                    ControlMode::Bidirectional => "在设备之间自动同步复制的文本",
+                }
             } else {
                 "本机剪贴板当前不可用"
             };
@@ -163,6 +167,18 @@ impl CrossDeskApp {
     fn control_mode_section(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui);
         theme::section_label(ui, "控制方式");
+        if self.state.control_mode == ControlMode::ReceiveOnly && !self.state.controllers.is_empty()
+        {
+            theme::full_card(ui, theme::group_frame(ui), |ui| {
+                theme::group_row(
+                    ui,
+                    "本机是被控端",
+                    Some("主控已连接，无法反向控制。可在「授权」中撤销授权。"),
+                    |_| {},
+                );
+            });
+            return;
+        }
         let mut selected_mode = self.state.control_mode;
         ui.spacing_mut().item_spacing.y = 6.0;
         for (mode, icon_name, title, description) in [
@@ -176,7 +192,7 @@ impl CrossDeskApp {
                 ControlMode::ReceiveOnly,
                 "inbox",
                 "仅允许被控制",
-                "只允许已授权设备控制本机，不捕获本机屏幕边缘",
+                "只接收已授权设备的输入，无法反向控制",
             ),
             (
                 ControlMode::Bidirectional,

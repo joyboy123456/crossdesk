@@ -156,6 +156,11 @@ impl CrossDeskApp {
 
     fn idle_session_board(&mut self, ui: &mut egui::Ui, session: &Session) {
         let palette = theme::palette(ui);
+        let online = self
+            .state
+            .clients
+            .values()
+            .find(|c| c.state.active && c.state.alive);
         let (title, detail, color, icon_name) = if *session == Session::Switching {
             (
                 "正在切换",
@@ -163,8 +168,30 @@ impl CrossDeskApp {
                 palette.warning,
                 "loader",
             )
+        } else if let Some(peer) =
+            online.filter(|_| self.state.control_mode != ControlMode::ReceiveOnly)
+        {
+            use lan_mouse_ipc::Position;
+            let direction = match peer.config.pos {
+                Position::Right => "向右移出屏幕，在对端从左侧移回",
+                Position::Left => "向左移出屏幕，在对端从右侧移回",
+                Position::Top => "向上移出屏幕，在对端从下方移回",
+                Position::Bottom => "向下移出屏幕，在对端从上方移回",
+            };
+            (
+                "设备在线，可以跨屏",
+                direction,
+                palette.success,
+                "mouse-pointer-2",
+            )
         } else {
             match self.state.control_mode {
+                ControlMode::ReceiveOnly if !self.state.controllers.is_empty() => (
+                    "主控已连接",
+                    "本机是被控端，正在等待对方移入鼠标",
+                    palette.success,
+                    "inbox",
+                ),
                 ControlMode::ReceiveOnly => (
                     "等待被控制",
                     "本机仅接受已授权设备的控制",
@@ -186,8 +213,8 @@ impl CrossDeskApp {
             }
         };
         let mode_label = match self.state.control_mode {
-            ControlMode::ReceiveOnly => "仅被控制",
-            ControlMode::SendOnly => "仅控制",
+            ControlMode::ReceiveOnly => "被控端",
+            ControlMode::SendOnly => "主控端",
             ControlMode::Bidirectional => "双向自动",
         };
         theme::full_card(
@@ -235,7 +262,7 @@ impl CrossDeskApp {
                 } else {
                     "远端键鼠正在控制本机".to_owned()
                 },
-                "被控中",
+                "被控制中",
             ),
             Session::Idle | Session::Switching => return,
         };
@@ -309,7 +336,7 @@ impl CrossDeskApp {
         let color = session_color(palette, &session);
         let (status, line) = match &session {
             Session::Outgoing { peer, .. } => ("控制中", format!("→ {peer}")),
-            Session::Incoming { peer, .. } => ("被控中", format!("← {peer}")),
+            Session::Incoming { peer, .. } => ("被控制中", format!("← {peer}")),
             Session::Switching => ("正在切换", "释放当前会话".to_owned()),
             Session::Idle => return,
         };
@@ -365,7 +392,8 @@ fn live_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
         palette.on_accent,
     );
     let size = Vec2::new(galley.size().x + 32.0, 26.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     ui.painter()
         .rect_filled(rect, CornerRadius::same(255), color);
     let dot = Pos2::new(rect.left() + 12.0, rect.center().y);

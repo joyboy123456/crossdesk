@@ -27,7 +27,7 @@ use lan_mouse_ipc::{
     IpcError, IpcListenerCreationError, Position, Status,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io,
     net::{IpAddr, SocketAddr},
     sync::{
@@ -85,6 +85,8 @@ pub struct Service {
     client_manager: ClientManager,
     /// peers that connected to this device
     incoming: IncomingTracker,
+    // Authenticated connections outlive individual screen crossings.
+    controllers: HashMap<SocketAddr, String>,
     /// fingerprints allowed to connect
     authorized_keys: AuthorizedKeys,
     /// clipboard synchronization state and loop suppression
@@ -133,7 +135,12 @@ impl Service {
         // listener + connection
         let listener =
             DtlsListener::new(config.port(), cert.clone(), authorized_keys.shared()).await?;
-        let conn = Connection::new(cert.clone(), client_manager.clone());
+        let (frontend_events_tx, frontend_events_rx) = channel();
+        let conn = Connection::new(
+            cert.clone(),
+            client_manager.clone(),
+            frontend_events_tx.clone(),
+        );
 
         // input capture + emulation
         let capture_backend = config.capture_backend().map(|b| b.into());
@@ -159,7 +166,6 @@ impl Service {
         let clipboard = ClipboardSync::new(clipboard_enabled);
         let announced_port = Arc::new(AtomicU16::new(port));
         let discovery = DiscoveryResponder::start(announced_port.clone()).await;
-        let (frontend_events_tx, frontend_events_rx) = channel();
         let service = Self {
             config,
             capture,
@@ -177,6 +183,7 @@ impl Service {
             capture_status: Default::default(),
             emulation_status: Default::default(),
             incoming: Default::default(),
+            controllers: HashMap::new(),
             shutdown_requested: false,
             clipboard,
             clipboard_state: ClipboardState::new(clipboard_enabled),
@@ -267,6 +274,42 @@ impl Service {
             Some(Err(e)) => return log::error!("error receiving request: {e}"),
             None => return self.subsystem_stopped("frontend ipc listener"),
         };
+        let mode = self.config.control_mode();
+        match &request {
+            FrontendRequest::Create
+            | FrontendRequest::CreateConfigured { .. }
+            | FrontendRequest::Activate(_, true) => {
+                if mode == ControlMode::ReceiveOnly || !self.controllers.is_empty() {
+                    self.notify_frontend(FrontendEvent::Error(
+                        "本机是被控端，不能反向控制其他设备".into(),
+                    ));
+                    return;
+                }
+                if mode != ControlMode::SendOnly {
+                    self.choose_role(ControlMode::SendOnly);
+                }
+            }
+            FrontendRequest::AuthorizeKey(..) => {
+                if mode == ControlMode::SendOnly || !self.client_manager.active_clients().is_empty()
+                {
+                    self.notify_frontend(FrontendEvent::Error("主控端不接受反向控制授权".into()));
+                    return;
+                }
+                if mode != ControlMode::ReceiveOnly {
+                    self.choose_role(ControlMode::ReceiveOnly);
+                }
+            }
+            FrontendRequest::SetControlMode(next)
+                if mode == ControlMode::ReceiveOnly
+                    && *next != mode
+                    && !self.controllers.is_empty() =>
+            {
+                self.notify_frontend(FrontendEvent::Error("请先断开主控连接或撤销授权".into()));
+                self.notify_frontend(FrontendEvent::ControlMode(mode));
+                return;
+            }
+            _ => {}
+        }
         match request {
             FrontendRequest::Activate(handle, active) => {
                 self.set_client_active(handle, active);
@@ -389,8 +432,12 @@ impl Service {
                 pos,
                 fingerprint,
             } => self.handle_incoming_enter(addr, pos, fingerprint),
-            EmulationEvent::Left { addr } | EmulationEvent::Disconnected { addr } => {
-                self.finish_incoming_control(addr)
+            EmulationEvent::Left { addr } => self.finish_incoming_control(addr),
+            EmulationEvent::Disconnected { addr } => {
+                self.finish_incoming_control(addr);
+                if self.controllers.remove(&addr).is_some() {
+                    self.notify_frontend(FrontendEvent::IncomingDisconnected(addr));
+                }
             }
             EmulationEvent::PortChanged(port) => match port {
                 Ok(port) => {
@@ -422,6 +469,7 @@ impl Service {
             }
             EmulationEvent::ReleaseNotify => self.capture.release(),
             EmulationEvent::Connected { addr, fingerprint } => {
+                self.controllers.insert(addr, fingerprint.clone());
                 self.notify_frontend(FrontendEvent::DeviceConnected { addr, fingerprint });
             }
             EmulationEvent::PeerHello { addr, commit } => {
@@ -461,7 +509,6 @@ impl Service {
     fn finish_incoming_control(&mut self, addr: SocketAddr) {
         if let Some(target) = self.incoming.remove(addr) {
             self.capture.destroy(target);
-            self.notify_frontend(FrontendEvent::IncomingDisconnected(addr));
         }
 
         let was_active = matches!(
@@ -493,7 +540,6 @@ impl Service {
             Registration::Replaced { destroy, create } => {
                 self.capture.destroy(destroy);
                 self.capture.create(create, pos, CaptureType::EnterOnly);
-                self.notify_frontend(FrontendEvent::IncomingDisconnected(addr));
                 self.notify_frontend(FrontendEvent::DeviceEntered {
                     fingerprint,
                     addr,
@@ -564,7 +610,11 @@ impl Service {
                     self.complete_disconnect();
                 }
             }
-            ICaptureEvent::ClipboardText(text) => self.apply_remote_clipboard(text),
+            ICaptureEvent::ClipboardText(text) => {
+                if self.control_arbiter.allows_reverse_clipboard() {
+                    self.apply_remote_clipboard(text);
+                }
+            }
         }
     }
 
@@ -606,6 +656,16 @@ impl Service {
         self.notify_clipboard_state();
         let keys = self.authorized_keys.snapshot();
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
+        for (&addr, fingerprint) in &self.controllers {
+            send(
+                &self.frontend_events_tx,
+                "connected controller",
+                FrontendEvent::DeviceConnected {
+                    addr,
+                    fingerprint: fingerprint.clone(),
+                },
+            );
+        }
     }
 
     fn notify_frontend(&mut self, event: FrontendEvent) {
@@ -620,6 +680,11 @@ impl Service {
 
     fn remove_authorized_key(&mut self, fp: String) {
         self.authorized_keys.revoke(&fp);
+        for (&addr, key) in &self.controllers {
+            if *key == fp {
+                self.emulation.revoke(addr);
+            }
+        }
         let keys = self.authorized_keys.snapshot();
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
     }
@@ -744,9 +809,13 @@ impl Service {
     }
 
     fn set_control_mode(&mut self, mode: ControlMode) {
+        self.choose_role(mode);
+        self.save_config();
+    }
+
+    fn choose_role(&mut self, mode: ControlMode) {
         self.config.set_control_mode(mode);
         self.apply_control_mode(mode);
-        self.save_config();
     }
 
     fn apply_control_mode(&mut self, mode: ControlMode) {
@@ -754,6 +823,12 @@ impl Service {
         // listener requests below are asynchronous optimizations, not the
         // security/safety boundary.
         self.control_arbiter.set_mode(mode);
+        if mode != ControlMode::Bidirectional {
+            self.emulation.set_clipboard(None, false);
+        }
+        if mode == ControlMode::ReceiveOnly {
+            self.capture.set_clipboard(None, false);
+        }
         self.notify_frontend(FrontendEvent::ControlMode(mode));
 
         if self.pending_disconnect.is_some()
@@ -923,8 +998,12 @@ impl Service {
         let ClipboardAction::Cache { text, broadcast } = action else {
             return;
         };
-        self.capture.set_clipboard(text.clone(), broadcast);
-        self.emulation.set_clipboard(text, broadcast);
+        if self.config.control_mode() != ControlMode::ReceiveOnly {
+            self.capture.set_clipboard(text.clone(), broadcast);
+        }
+        if self.control_arbiter.allows_reverse_clipboard() {
+            self.emulation.set_clipboard(text, broadcast);
+        }
     }
 
     fn notify_clipboard_state(&mut self) {

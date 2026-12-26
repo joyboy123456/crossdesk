@@ -12,18 +12,21 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE, SetThreadDpiAwarenessContext,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT_0, KEYEVENTF_EXTENDEDKEY, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SetCursorPos, XBUTTON1, XBUTTON2,
+    GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SetCursorPos, XBUTTON1, XBUTTON2,
 };
 
 use super::{Emulation, EmulationHandle, Position};
@@ -33,11 +36,103 @@ const DEFAULT_REPEAT_INTERVAL: Duration = Duration::from_millis(32);
 
 pub(crate) struct WindowsEmulation {
     repeat_task: Option<AbortHandle>,
+    remainder: (f64, f64),
+    bounds: (i32, i32, i32, i32),
+    last_metrics: std::time::Instant,
+}
+
+// The Windows capture hook reports physical pixels. Keep the metrics in
+// those same units even if the two users have different UI scaling.
+fn with_physical_pixels<T>(action: impl FnOnce() -> T) -> T {
+    // The executor also runs other tasks. Never hold this context across await.
+    let old = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE) };
+    let result = action();
+    if !old.0.is_null() {
+        unsafe {
+            SetThreadDpiAwarenessContext(old);
+        }
+    }
+    result
+}
+
+fn desktop_bounds() -> (i32, i32, i32, i32) {
+    unsafe {
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        (x, y, w, h)
+    }
+}
+
+/// Physical pixel dimensions of the Windows virtual desktop.
+pub fn desktop_size() -> (u32, u32) {
+    let (_, _, w, h) = with_physical_pixels(desktop_bounds);
+    (w.max(0) as u32, h.max(0) as u32)
+}
+
+fn pixels(delta: f64, remainder: &mut f64) -> i32 {
+    if !delta.is_finite() {
+        return 0;
+    }
+    let exact = delta + *remainder;
+    let rounded = exact.round_ties_even();
+    *remainder = exact - rounded;
+    rounded as i32
+}
+
+fn absolute_axis(offset: i64, length: i32) -> i32 {
+    // Address the center of the target pixel in the Win32 16-bit range.
+    (((2 * offset + 1) * 32768) / i64::from(length)) as i32
 }
 
 impl WindowsEmulation {
     pub(crate) fn new() -> Result<Self, WindowsEmulationCreationError> {
-        Ok(Self { repeat_task: None })
+        Ok(Self {
+            repeat_task: None,
+            remainder: (0.0, 0.0),
+            bounds: with_physical_pixels(desktop_bounds),
+            last_metrics: std::time::Instant::now(),
+        })
+    }
+
+    fn move_pointer(&mut self, dx: f64, dy: f64) {
+        let dx = pixels(dx, &mut self.remainder.0);
+        let dy = pixels(dy, &mut self.remainder.1);
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&mut point) }.is_err() {
+            return;
+        }
+        if self.last_metrics.elapsed() >= Duration::from_millis(500) {
+            self.bounds = desktop_bounds();
+            self.last_metrics = std::time::Instant::now();
+        }
+        let (left, top, width, height) = self.bounds;
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let x = i64::from(point.x) - i64::from(left) + i64::from(dx);
+        let y = i64::from(point.y) - i64::from(top) + i64::from(dy);
+        // Absolute moves avoid applying Windows mouse acceleration twice.
+        // At the outer edge the capture hook needs an out-of-bounds event
+        // to hand control back, which absolute coordinates cannot express.
+        let clipped_x = x.clamp(0, i64::from(width) - 1);
+        let clipped_y = y.clamp(0, i64::from(height) - 1);
+        send_mouse_input(MOUSEINPUT {
+            dx: absolute_axis(clipped_x, width),
+            dy: absolute_axis(clipped_y, height),
+            dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            ..Default::default()
+        });
+        if x != clipped_x || y != clipped_y {
+            rel_mouse(
+                (x - clipped_x).signum() as i32,
+                (y - clipped_y).signum() as i32,
+            );
+        }
     }
 }
 
@@ -47,7 +142,7 @@ impl Emulation for WindowsEmulation {
         match event {
             Event::Pointer(pointer_event) => match pointer_event {
                 PointerEvent::Motion { time: _, dx, dy } => {
-                    rel_mouse(dx as i32, dy as i32);
+                    with_physical_pixels(|| self.move_pointer(dx, dy));
                 }
                 PointerEvent::Button {
                     time: _,
@@ -68,8 +163,9 @@ impl Emulation for WindowsEmulation {
                     state,
                 } => {
                     match state {
-                        // pressed
                         0 => self.kill_repeat_task(),
+                        1 if scancode::Linux::try_from(key)
+                            .is_ok_and(|code| scancode::held_modifier_mask(code) != 0) => {}
                         1 => self.spawn_repeat_task(key).await,
                         _ => {}
                     }
@@ -86,24 +182,24 @@ impl Emulation for WindowsEmulation {
 
     async fn destroy(&mut self, _handle: EmulationHandle) {}
 
-    async fn terminate(&mut self) {}
+    async fn terminate(&mut self) {
+        self.kill_repeat_task();
+    }
 
     async fn enter(&mut self, _handle: EmulationHandle, pos: Position, ratio: f64) {
-        let bbox = unsafe {
-            let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            (x, y, x + w, y + h)
-        };
-        let (x, y) = point_on_edge(bbox, pos, ratio);
+        self.remainder = (0.0, 0.0);
+        with_physical_pixels(|| {
+            self.bounds = desktop_bounds();
+            let (left, top, width, height) = self.bounds;
+            let (x, y) = point_on_edge((left, top, left + width, top + height), pos, ratio);
 
-        /* the mapped point may fall on a stretch of the virtual-screen edge
-         * where no display exists; clamp into the nearest monitor */
-        let (x, y) = snap_to_nearest_monitor(x, y);
-        if let Err(e) = unsafe { SetCursorPos(x, y) } {
-            log::warn!("SetCursorPos({x}, {y}) failed: {e}");
-        }
+            /* the mapped point may fall on a stretch of the virtual-screen edge
+             * where no display exists; clamp into the nearest monitor */
+            let (x, y) = snap_to_nearest_monitor(x, y);
+            if let Err(e) = unsafe { SetCursorPos(x, y) } {
+                log::warn!("SetCursorPos({x}, {y}) failed: {e}");
+            }
+        });
     }
 }
 
@@ -161,14 +257,18 @@ impl WindowsEmulation {
 }
 
 fn send_input_safe(input: INPUT) {
-    unsafe {
-        loop {
-            /* retval = number of successfully submitted events */
-            if SendInput(&[input], std::mem::size_of::<INPUT>() as i32) > 0 {
-                break;
-            }
+    // A locked or elevated desktop may reject every attempt. Never block
+    // the single-threaded service loop waiting for the desktop to change.
+    for _ in 0..3 {
+        if unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) } == 1 {
+            return;
         }
+        std::thread::yield_now();
     }
+    log::debug!(
+        "Windows rejected input: {}",
+        std::io::Error::last_os_error()
+    );
 }
 
 fn send_mouse_input(mi: MOUSEINPUT) {
@@ -298,6 +398,26 @@ mod tests {
     use super::{Position, point_on_edge};
 
     const BBOX: (i32, i32, i32, i32) = (0, 0, 1920, 1080);
+
+    #[test]
+    fn fractional_moves_accumulate_without_drift() {
+        let mut rest = 0.0;
+        for scale in [2.0 / 3.0, -2.0 / 3.0, 0.5, -0.5] {
+            let distance: i32 = (0..300).map(|_| super::pixels(scale, &mut rest)).sum();
+            assert_eq!(distance, (300.0 * scale) as i32);
+        }
+        assert_eq!(super::pixels(f64::NAN, &mut rest), 0);
+    }
+
+    #[test]
+    fn normalized_coordinates_address_the_expected_pixel() {
+        for width in [1440, 2160, 2560, 3840, 7680] {
+            for pixel in 0..i64::from(width) {
+                let normalized = super::absolute_axis(pixel, width);
+                assert_eq!(i64::from(normalized) * i64::from(width) / 65536, pixel);
+            }
+        }
+    }
 
     #[test]
     fn point_on_edge_stays_inside_the_bbox() {

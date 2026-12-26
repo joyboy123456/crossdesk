@@ -270,6 +270,9 @@ impl CrossDeskApp {
     }
 
     pub(crate) fn open_scanner(&mut self, ctx: &egui::Context) {
+        if self.state.control_mode == lan_mouse_ipc::ControlMode::ReceiveOnly {
+            return;
+        }
         self.editor = None;
         self.scan = Some(ScanDialog::start(ctx));
     }
@@ -361,7 +364,7 @@ impl CrossDeskApp {
                         ui,
                         "radar",
                         "添加设备",
-                        "自动扫描局域网中运行 CrossDesk 的设备",
+                        "连接后本机为主控端，对方批准后仅接收控制",
                     );
                     ui.add_space(12.0);
 
@@ -453,6 +456,19 @@ impl CrossDeskApp {
             }
             Some(Action::Pick(index)) => {
                 if let Some(device) = devices.get(index) {
+                    let Some(pos) = [
+                        Position::Right,
+                        Position::Left,
+                        Position::Top,
+                        Position::Bottom,
+                    ]
+                    .into_iter()
+                    .find(|&pos| {
+                        !position_occupied(&self.state, &self.pending_positions, pos, None)
+                    }) else {
+                        self.show_notice("四个方向都已占用，请先停用一台设备", true);
+                        return;
+                    };
                     self.scan = None;
                     self.editor = Some(Editor {
                         handle: None,
@@ -466,10 +482,18 @@ impl CrossDeskApp {
                             },
                             ips: device.addr.to_string(),
                             port: device.port.to_string(),
+                            pos,
                             ..Default::default()
                         },
                         error: None,
                     });
+                    self.save_editor();
+                    if self.editor.is_none() {
+                        self.show_notice(
+                            format!("已放在{}，首次连接请在对端批准", position_label(pos)),
+                            false,
+                        );
+                    }
                 }
             }
             None => {}
@@ -511,7 +535,7 @@ impl CrossDeskApp {
                             ui.label(RichText::new("本机").color(palette.text_muted));
                         } else if self.device_known(device) {
                             ui.label(RichText::new("已添加").color(palette.text_muted));
-                        } else if primary_button(ui, Some("plus"), "添加").clicked() {
+                        } else if primary_button(ui, Some("plus"), "连接").clicked() {
                             picked = true;
                         }
                     });

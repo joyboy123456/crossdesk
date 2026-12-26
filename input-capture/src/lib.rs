@@ -226,6 +226,17 @@ impl InputCapture {
     /// modifier (e.g. Control stuck down on macOS turns every click into a
     /// right-click).
     pub fn modifier_state(&self) -> (u32, u32, u32, u32) {
+        // The Windows hook supplies physical keys but no Modifiers events.
+        // Derive each heartbeat from both sides of each held modifier.
+        #[cfg(windows)]
+        {
+            let mut snapshot = self.modifier_state;
+            for &key in &self.pressed_keys {
+                snapshot.0 |= scancode::held_modifier_mask(key);
+            }
+            snapshot
+        }
+        #[cfg(not(windows))]
         self.modifier_state
     }
 
@@ -472,6 +483,24 @@ mod tests {
             Poll::Ready(Some(Ok((7, CaptureEvent::Begin { .. }))))
         ));
         assert!(capture.take_pressed_keys().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn heartbeat_includes_held_modifiers_until_both_sides_release() {
+        use scancode::Linux::*;
+        let mut capture = InputCapture::new(Some(Backend::Dummy)).await.unwrap();
+        for (code, state, expected) in [
+            (KeyLeftCtrl, 1, 4),
+            (KeyRightCtrl, 1, 4),
+            (KeyLeftCtrl, 0, 4),
+            (KeyLeftMeta, 1, 68),
+            (KeyRightCtrl, 0, 64),
+            (KeyLeftMeta, 0, 0),
+        ] {
+            capture.update_pressed_keys(code as u32, state);
+            assert_eq!(capture.modifier_state().0, expected);
+        }
     }
 
     #[tokio::test]

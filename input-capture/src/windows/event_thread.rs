@@ -16,6 +16,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE, SetThreadDpiAwarenessContext,
+};
 use windows::core::{PCWSTR, w};
 
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -221,6 +224,11 @@ fn start_routine(
     fault_tx: oneshot::Sender<CaptureError>,
     request_buffer: Arc<Mutex<Vec<ClientUpdate>>>,
 ) {
+    // This dedicated hook thread uses physical display bounds throughout,
+    // including SetCursorPos when control returns across a scaled desktop.
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
+    }
     EVENT_TX.replace(Some(event_tx));
     FAULT_TX.replace(Some(fault_tx));
 

@@ -75,6 +75,11 @@ impl CrossDeskApp {
             );
         });
 
+        if self.state.control_mode == lan_mouse_ipc::ControlMode::SendOnly {
+            theme::section_label(ui, "主控端");
+            ui.label("本机只能控制其他设备，不接受反向控制。");
+            return;
+        }
         if !self.state.pending_authorizations.is_empty() {
             theme::section_label(ui, "待授权");
         }
@@ -93,7 +98,7 @@ impl CrossDeskApp {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.label(
-                                RichText::new("新设备请求连接")
+                                RichText::new("批准后本机只接收控制，请核对指纹")
                                     .size(theme::BODY_SIZE)
                                     .strong()
                                     .color(palette.text),
@@ -107,8 +112,17 @@ impl CrossDeskApp {
                             if secondary_button(ui, "取消").clicked() {
                                 cancel = true;
                             }
-                            if primary_button(ui, Some("check"), "批准").clicked() {
-                                self.auth_fingerprint = fingerprint.clone();
+                            if primary_button(ui, Some("check"), "批准").clicked()
+                                && self.send(FrontendRequest::AuthorizeKey(
+                                    format!(
+                                        "设备 {}",
+                                        fingerprint.chars().take(8).collect::<String>()
+                                    ),
+                                    fingerprint.clone(),
+                                ))
+                            {
+                                cancel = true;
+                                self.show_notice("已授权，对端会自动重连", false);
                             }
                         });
                     });

@@ -244,6 +244,8 @@ impl CrossDeskApp {
                 }
                 BridgeEvent::Disconnected(detail) => {
                     self.connected = false;
+                    self.state.controllers.clear();
+                    self.state.control_state = Default::default();
                     self.connection_detail = detail;
                     if !self.pending_positions.is_empty() {
                         self.pending_positions.clear();
@@ -297,12 +299,20 @@ impl CrossDeskApp {
                 }
             }
             FrontendEvent::Error(message) => self.show_notice(message.clone(), true),
-            FrontendEvent::ConnectionAttempt { fingerprint } => {
+            FrontendEvent::ConnectionAttempt { fingerprint }
+                if !self.state.pending_authorizations.contains(fingerprint) =>
+            {
                 self.page = Page::Authorization;
-                self.auth_fingerprint = fingerprint.clone();
                 self.show_notice("收到新的设备授权请求", false);
             }
-            FrontendEvent::DeviceConnected { addr, .. } => {
+            FrontendEvent::ControlMode(lan_mouse_ipc::ControlMode::ReceiveOnly) => {
+                self.scan = None;
+                self.editor = None;
+                self.delete_confirmation = None;
+            }
+            FrontendEvent::DeviceConnected { addr, .. }
+                if !self.state.controllers.contains_key(addr) =>
+            {
                 self.show_notice(format!("设备已连接：{addr}"), false)
             }
             FrontendEvent::DeviceEntered { addr, pos, .. } => {
@@ -500,6 +510,18 @@ impl CrossDeskApp {
     fn page_header(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui);
         let (caption, title, subtitle) = match self.page {
+            Page::Devices if self.state.control_mode == lan_mouse_ipc::ControlMode::ReceiveOnly => {
+                (
+                    "工作区",
+                    "本机是被控端",
+                    "本机只接收已授权设备的键鼠输入，不能反向控制",
+                )
+            }
+            Page::Devices if self.state.control_mode == lan_mouse_ipc::ControlMode::SendOnly => (
+                "工作区",
+                "本机是主控端",
+                "本机键鼠 → 被控设备，拖动屏幕调整方向",
+            ),
             Page::Devices => ("工作区", "屏幕布局", "拖动屏幕到四个方向，调整设备相对位置"),
             Page::Authorization => ("信任", "设备授权", "管理证书指纹，审批待授权设备"),
             Page::Settings => ("系统", "本机设置", "端口、输入服务、剪贴板与控制方式"),
@@ -517,6 +539,7 @@ impl CrossDeskApp {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.page == Page::Devices
+                    && self.state.control_mode != lan_mouse_ipc::ControlMode::ReceiveOnly
                     && widgets::primary_button(ui, Some("plus"), "添加设备").clicked()
                 {
                     self.open_scanner(ui.ctx());

@@ -5,7 +5,7 @@ use crate::{
     peer::PeerCapabilities,
     task::{Receiver, Sender, channel, send},
 };
-use lan_mouse_ipc::{ClientHandle, DEFAULT_PORT};
+use lan_mouse_ipc::{ClientHandle, DEFAULT_PORT, FrontendEvent};
 use lan_mouse_proto::{
     CAPABILITY_CLIPBOARD_TEXT, CAPABILITY_CONTROL_SESSION, CAPABILITY_ENTER_POSITION,
     MAX_EVENT_SIZE, MAX_WIRE_SIZE, ProtoEvent, ProtocolError, WireEvent, decode_wire_event,
@@ -71,7 +71,12 @@ fn local_hello() -> ProtoEvent {
         commit: local_commit(),
         capabilities: CAPABILITY_CLIPBOARD_TEXT
             | CAPABILITY_ENTER_POSITION
-            | CAPABILITY_CONTROL_SESSION,
+            | CAPABILITY_CONTROL_SESSION
+            | if cfg!(windows) {
+                lan_mouse_proto::CAPABILITY_DISPLAY_SIZE
+            } else {
+                0
+            },
     }
 }
 
@@ -167,6 +172,9 @@ pub(crate) struct Connection {
 /// State shared between [`Connection`] and the per-connection tasks it spawns.
 #[derive(Clone)]
 struct ConnectionContext {
+    events: Sender<FrontendEvent>,
+    // A background handshake must not start exchanging clipboard text.
+    entered: Rc<RefCell<HashSet<SocketAddr>>>,
     client_manager: ClientManager,
     conns: Rc<Mutex<HashMap<SocketAddr, ArcConn>>>,
     recv_tx: Sender<(ClientHandle, WireEvent)>,
@@ -174,6 +182,16 @@ struct ConnectionContext {
 }
 
 impl ConnectionContext {
+    fn notify_state(&self, handle: ClientHandle) {
+        if let Some((config, state)) = self.client_manager.get_state(handle) {
+            send(
+                &self.events,
+                "connection status",
+                FrontendEvent::State(handle, config, state),
+            );
+        }
+    }
+
     /// look up the open connection to `addr`, if any
     async fn conn(&self, addr: SocketAddr) -> Option<ArcConn> {
         self.conns.lock().await.get(&addr).cloned()
@@ -207,10 +225,13 @@ impl ConnectionContext {
             return;
         }
         log::warn!("client ({handle}) @ {addr} connection closed");
+        self.entered.borrow_mut().remove(&addr);
         if self.client_manager.active_addr(handle) == Some(addr) {
             self.peer_capabilities.remove(addr);
             self.client_manager.set_active_addr(handle, None);
             self.client_manager.set_peer_commit(handle, None);
+            self.client_manager.set_alive(handle, false);
+            self.notify_state(handle);
         } else {
             // A newer path for this handle is already active. Only discard
             // metadata belonging to the stale address.
@@ -221,13 +242,19 @@ impl ConnectionContext {
 }
 
 impl Connection {
-    pub(crate) fn new(cert: Certificate, client_manager: ClientManager) -> Self {
+    pub(crate) fn new(
+        cert: Certificate,
+        client_manager: ClientManager,
+        events: Sender<FrontendEvent>,
+    ) -> Self {
         let (recv_tx, recv_rx) = channel();
         Self {
             cert,
             connecting: Default::default(),
             recv_rx,
             ctx: ConnectionContext {
+                events,
+                entered: Default::default(),
                 client_manager,
                 conns: Default::default(),
                 recv_tx,
@@ -253,20 +280,29 @@ impl Connection {
 
     pub(crate) async fn send(
         &self,
-        event: ProtoEvent,
+        mut event: ProtoEvent,
         handle: ClientHandle,
     ) -> Result<(), ConnectionError> {
-        let serialization_started = Timestamp::now();
-        let (buf, len): ([u8; MAX_EVENT_SIZE], usize) = event.into();
-        observability::record_serialization(serialization_started);
-        let buf = &buf[..len];
         if let Some(addr) = self.ctx.client_manager.active_addr(handle) {
             if let Some(conn) = self.ctx.conn(addr).await {
                 if !self.ctx.client_manager.alive(handle) {
                     return Err(ConnectionError::TargetEmulationDisabled);
                 }
+                self.ctx.peer_capabilities.scale_motion(addr, &mut event);
+                let serialization_started = Timestamp::now();
+                let (buf, len): ([u8; MAX_EVENT_SIZE], usize) = event.into();
+                observability::record_serialization(serialization_started);
+                let buf = &buf[..len];
                 match conn.send(buf).await {
                     Ok(_) => {
+                        if matches!(
+                            event,
+                            ProtoEvent::Enter(_)
+                                | ProtoEvent::EnterAt { .. }
+                                | ProtoEvent::EnterSession { .. }
+                        ) {
+                            self.ctx.entered.borrow_mut().insert(addr);
+                        }
                         observability::record_sent(&event);
                         log::trace!("{event} >->->->->- {addr}");
                         return Ok(());
@@ -283,10 +319,23 @@ impl Connection {
             }
         }
 
-        // check if we are already trying to connect
+        self.start_connect(handle).await;
+        Err(ConnectionError::NotConnected)
+    }
+
+    // Prepare the transport only. Enter and input still require a real edge crossing.
+    pub(crate) async fn preconnect(&self, handle: ClientHandle) {
+        if let Some(addr) = self.ctx.client_manager.active_addr(handle) {
+            if self.ctx.conn(addr).await.is_some() {
+                return;
+            }
+        }
+        self.start_connect(handle).await;
+    }
+
+    async fn start_connect(&self, handle: ClientHandle) {
         let mut connecting = self.connecting.lock().await;
-        if !connecting.contains(&handle) {
-            connecting.insert(handle);
+        if connecting.insert(handle) {
             // connect in the background
             spawn_local(connect_to_handle(
                 self.cert.clone(),
@@ -295,7 +344,6 @@ impl Connection {
                 self.ctx.clone(),
             ));
         }
-        Err(ConnectionError::NotConnected)
     }
 
     /// Close the transport for a client whose control-session handshake did
@@ -358,6 +406,11 @@ impl Connection {
                 .collect::<Vec<_>>()
         };
         for (addr, conn) in conns {
+            if !self.ctx.entered.borrow().contains(&addr)
+                || self.ctx.client_manager.get_client(addr).is_none()
+            {
+                continue;
+            }
             if !self
                 .ctx
                 .peer_capabilities
@@ -402,6 +455,18 @@ async fn connect_to_handle(
             }
         };
         log::info!("client ({handle}) connected @ {addr}");
+        // A client may have been removed, reassigned or disabled during the handshake.
+        if !context
+            .client_manager
+            .get_state(handle)
+            .is_some_and(|(config, state)| {
+                state.active && config.port == addr.port() && state.ips.contains(&addr.ip())
+            })
+        {
+            connecting.lock().await.remove(&handle);
+            let _ = conn.close().await;
+            return Err(ConnectionError::NotConnected);
+        }
         let previous_addr = context.client_manager.active_addr(handle);
         let replaced = {
             let mut conns = context.conns.lock().await;
@@ -412,6 +477,7 @@ async fn connect_to_handle(
                         replaced.push(previous);
                     }
                     context.peer_capabilities.remove(previous_addr);
+                    context.entered.borrow_mut().remove(&previous_addr);
                 }
             }
             if let Some(previous) = conns.insert(addr, conn.clone()) {
@@ -425,6 +491,7 @@ async fn connect_to_handle(
         // Capabilities belong to the DTLS epoch, not merely the remote
         // address. The peer may have restarted or downgraded in place.
         context.peer_capabilities.remove(addr);
+        context.entered.borrow_mut().remove(&addr);
         context.client_manager.set_active_addr(handle, Some(addr));
         connecting.lock().await.remove(&handle);
 
@@ -508,9 +575,20 @@ async fn receive_loop(
             Ok(WireEvent::Protocol(event)) => {
                 log::trace!("{addr} <==<==<== {event}");
                 match event {
-                    ProtoEvent::Pong(b) => {
+                    ProtoEvent::Pong(b) | ProtoEvent::PongDisplay { alive: b, .. } => {
+                        #[cfg(windows)]
+                        if let ProtoEvent::PongDisplay { width, height, .. } = event {
+                            context.peer_capabilities.update_scale(
+                                addr,
+                                input_emulation::desktop_size(),
+                                (width, height),
+                            );
+                        }
                         context.client_manager.set_active_addr(handle, Some(addr));
-                        context.client_manager.set_alive(handle, b);
+                        if context.client_manager.alive(handle) != b {
+                            context.client_manager.set_alive(handle, b);
+                            context.notify_state(handle);
+                        }
                         ping_state.borrow_mut().response(addr);
                     }
                     ProtoEvent::Hello {
@@ -528,7 +606,9 @@ async fn receive_loop(
                 }
             }
             Ok(event @ WireEvent::ClipboardText(_)) => {
-                send(&context.recv_tx, "clipboard event", (handle, event))
+                if context.entered.borrow().contains(&addr) {
+                    send(&context.recv_tx, "clipboard event", (handle, event))
+                }
             }
             // Skip undecodable datagrams without dropping the
             // connection. Each DTLS recv is one framed message, so

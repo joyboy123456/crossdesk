@@ -11,6 +11,9 @@ pub use self::error::{EmulationCreationError, EmulationError, InputEmulationErro
 #[cfg(windows)]
 mod windows;
 
+#[cfg(windows)]
+pub use windows::desktop_size;
+
 #[cfg(x11)]
 mod x11;
 
@@ -217,7 +220,23 @@ impl InputEmulation {
                 ..
             }) => {
                 if let Some(keys) = self.pressed_keys.get_mut(&handle) {
-                    reconcile_pressed_modifiers(keys, depressed | latched | locked);
+                    let stale = reconcile_pressed_modifiers(keys, depressed | latched | locked);
+                    // Windows ignores Modifiers. Deliver a real key-up before
+                    // the duplicate filter can discard a delayed release.
+                    if cfg!(windows) {
+                        for key in stale {
+                            self.emulation
+                                .consume(
+                                    Event::Keyboard(KeyboardEvent::Key {
+                                        time: 0,
+                                        key,
+                                        state: 0,
+                                    }),
+                                    handle,
+                                )
+                                .await?;
+                        }
+                    }
                 }
                 self.emulation.consume(event, handle).await
             }
@@ -348,22 +367,24 @@ fn tracks_pressed_key(key: u32) -> bool {
     true
 }
 
-fn reconcile_pressed_modifiers(pressed_keys: &mut HashSet<u32>, active: u32) {
+fn reconcile_pressed_modifiers(pressed_keys: &mut HashSet<u32>, active: u32) -> Vec<u32> {
+    let mut stale = Vec::new();
     pressed_keys.retain(|key| {
-        let Ok(key) = scancode::Linux::try_from(*key) else {
+        let Ok(code) = scancode::Linux::try_from(*key) else {
             return true;
         };
-        let mask = match key {
-            scancode::Linux::KeyLeftShift | scancode::Linux::KeyRightShift => 1 << 0,
+        let mask = match code {
             scancode::Linux::KeyCapsLock => 1 << 1,
-            scancode::Linux::KeyLeftCtrl | scancode::Linux::KeyRightCtrl => 1 << 2,
-            scancode::Linux::KeyLeftAlt => 1 << 3,
             scancode::Linux::KeyRightalt => (1 << 3) | (1 << 7),
-            scancode::Linux::KeyLeftMeta | scancode::Linux::KeyRightmeta => 1 << 6,
-            _ => return true,
+            _ => scancode::held_modifier_mask(code),
         };
-        active & mask != 0
+        let release = mask != 0 && active & mask == 0;
+        if release {
+            stale.push(*key);
+        }
+        !release
     });
+    stale
 }
 
 #[allow(clippy::double_must_use)]
@@ -391,6 +412,7 @@ mod tests {
 
     struct RecordingEmulation {
         buttons: Arc<Mutex<Vec<(u32, u32)>>>,
+        keys: Arc<Mutex<Vec<(u32, u8)>>>,
     }
 
     #[async_trait]
@@ -400,6 +422,9 @@ mod tests {
             event: Event,
             _handle: EmulationHandle,
         ) -> Result<(), EmulationError> {
+            if let Event::Keyboard(KeyboardEvent::Key { key, state, .. }) = event {
+                self.keys.lock().unwrap().push((key, state));
+            }
             if let Event::Pointer(PointerEvent::Button { button, state, .. }) = event {
                 self.buttons
                     .lock()
@@ -439,8 +464,73 @@ mod tests {
             scancode::Linux::KeyLeftCtrl as u32,
             scancode::Linux::KeyA as u32,
         ]);
-        reconcile_pressed_modifiers(&mut pressed, 0);
+        assert!(reconcile_pressed_modifiers(&mut pressed, 5).is_empty());
+        let stale = reconcile_pressed_modifiers(&mut pressed, 0);
+        assert_eq!(stale.len(), 2);
+        assert!(stale.contains(&(scancode::Linux::KeyLeftCtrl as u32)));
         assert_eq!(pressed, HashSet::from([scancode::Linux::KeyA as u32]));
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn windows_releases_lost_modifiers_and_preserves_held_ctrl_c() {
+        use scancode::Linux::{KeyC, KeyLeftCtrl, KeyLeftMeta};
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let mut emulation = InputEmulation {
+            emulation: Box::new(RecordingEmulation {
+                keys: keys.clone(),
+                buttons: Default::default(),
+            }),
+            backend: Backend::Dummy,
+            handles: HashSet::new(),
+            pressed_keys: HashMap::new(),
+            pressed_buttons: HashMap::new(),
+        };
+        emulation.create(1).await;
+        let key = |code: scancode::Linux, state| KeyboardEvent::Key {
+            time: 0,
+            key: code as u32,
+            state,
+        };
+        let snapshot = |depressed| KeyboardEvent::Modifiers {
+            depressed,
+            latched: 0,
+            locked: 0,
+            group: 0,
+        };
+        for event in [
+            key(KeyLeftMeta, 1),
+            snapshot(0),
+            key(KeyLeftMeta, 0),
+            key(KeyLeftCtrl, 1),
+            snapshot(4),
+            snapshot(4),
+            key(KeyC, 1),
+            key(KeyC, 0),
+            key(KeyLeftCtrl, 0),
+            snapshot(0),
+            key(KeyLeftCtrl, 1),
+            snapshot(4),
+        ] {
+            emulation.consume(Event::Keyboard(event), 1).await.unwrap();
+        }
+        emulation.destroy(1).await;
+        let ctrl = KeyLeftCtrl as u32;
+        let win = KeyLeftMeta as u32;
+        let c = KeyC as u32;
+        assert_eq!(
+            *keys.lock().unwrap(),
+            [
+                (win, 1),
+                (win, 0),
+                (ctrl, 1),
+                (c, 1),
+                (c, 0),
+                (ctrl, 0),
+                (ctrl, 1),
+                (ctrl, 0)
+            ]
+        );
     }
 
     #[tokio::test]
@@ -449,6 +539,7 @@ mod tests {
         let mut emulation = InputEmulation {
             emulation: Box::new(RecordingEmulation {
                 buttons: buttons.clone(),
+                keys: Default::default(),
             }),
             backend: Backend::Dummy,
             handles: HashSet::new(),

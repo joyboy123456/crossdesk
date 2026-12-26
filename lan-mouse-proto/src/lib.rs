@@ -24,6 +24,9 @@ pub const CAPABILITY_ENTER_POSITION: u32 = 1 << 1;
 /// via [`ProtoEvent::EnterSession`] and [`ProtoEvent::InputSession`].
 pub const CAPABILITY_CONTROL_SESSION: u32 = 1 << 2;
 
+/// The controller accepts physical desktop dimensions in heartbeat replies.
+pub const CAPABILITY_DISPLAY_SIZE: u32 = 1 << 3;
+
 /// Phase bit applied to a scoped session serial for Leave/Ack. Enter/Ack and
 /// InputSession use the low 31-bit session id, so delayed Enter acknowledgments
 /// cannot confirm a later Leave handshake.
@@ -104,6 +107,12 @@ pub enum ProtoEvent {
     Ping,
     /// Response to [`ProtoEvent::Ping`], true if emulation is enabled / available
     Pong(bool),
+    /// Only sent to controllers advertising CAPABILITY_DISPLAY_SIZE.
+    PongDisplay {
+        alive: bool,
+        width: u32,
+        height: u32,
+    },
     /// Build identification for the sending peer. Sent by the
     /// connect side once after the connection authenticates, and
     /// echoed back by the listen side in reply, so each end can
@@ -147,6 +156,11 @@ impl Display for ProtoEvent {
                 write!(f, "InputSession({serial}, {event})")
             }
             ProtoEvent::Ping => write!(f, "ping"),
+            ProtoEvent::PongDisplay {
+                alive,
+                width,
+                height,
+            } => write!(f, "pong({alive}, {width}x{height})"),
             ProtoEvent::Pong(alive) => {
                 write!(
                     f,
@@ -186,6 +200,7 @@ pub enum EventType {
     LeaveAt,
     EnterSession,
     InputSession,
+    PongDisplay,
 }
 
 fn input_event_type(event: &InputEvent) -> EventType {
@@ -294,6 +309,7 @@ impl ProtoEvent {
             ProtoEvent::InputSession { .. } => EventType::InputSession,
             ProtoEvent::Ping => EventType::Ping,
             ProtoEvent::Pong(_) => EventType::Pong,
+            ProtoEvent::PongDisplay { .. } => EventType::PongDisplay,
             ProtoEvent::Enter(_) => EventType::Enter,
             ProtoEvent::Leave(_) => EventType::Leave,
             ProtoEvent::Ack(_) => EventType::Ack,
@@ -322,6 +338,11 @@ impl TryFrom<[u8; MAX_EVENT_SIZE]> for ProtoEvent {
             }
             EventType::Ping => Ok(Self::Ping),
             EventType::Pong => Ok(Self::Pong(decode_u8(&mut buf)? != 0)),
+            EventType::PongDisplay => Ok(Self::PongDisplay {
+                alive: decode_u8(&mut buf)? != 0,
+                width: decode_u32(&mut buf)?,
+                height: decode_u32(&mut buf)?,
+            }),
             EventType::Enter => Ok(Self::Enter(decode_u8(&mut buf)?.try_into()?)),
             EventType::Leave => Ok(Self::Leave(decode_u32(&mut buf)?)),
             EventType::Ack => Ok(Self::Ack(decode_u32(&mut buf)?)),
@@ -377,6 +398,15 @@ impl From<ProtoEvent> for ([u8; MAX_EVENT_SIZE], usize) {
                 }
                 ProtoEvent::Ping => {}
                 ProtoEvent::Pong(alive) => encode_u8(buf, len, alive as u8),
+                ProtoEvent::PongDisplay {
+                    alive,
+                    width,
+                    height,
+                } => {
+                    encode_u8(buf, len, alive as u8);
+                    encode_u32(buf, len, width);
+                    encode_u32(buf, len, height);
+                }
                 ProtoEvent::Enter(pos) => encode_u8(buf, len, pos as u8),
                 ProtoEvent::Leave(serial) => encode_u32(buf, len, serial),
                 ProtoEvent::Ack(serial) => encode_u32(buf, len, serial),
@@ -468,6 +498,12 @@ pub fn decode_wire_event(data: &[u8]) -> Result<WireEvent, ProtocolError> {
         ));
     }
 
+    if event_id == EventType::PongDisplay as u8 && data.len() != 10 {
+        return Err(ProtocolError::InvalidPacketLength {
+            expected: 10,
+            actual: data.len(),
+        });
+    }
     if data.len() > MAX_EVENT_SIZE {
         return Err(ProtocolError::InvalidPacketLength {
             expected: MAX_EVENT_SIZE,
@@ -756,7 +792,27 @@ mod tests {
         assert_eq!(CAPABILITY_CLIPBOARD_TEXT, 1);
         assert_eq!(CAPABILITY_ENTER_POSITION, 2);
         assert_eq!(CAPABILITY_CONTROL_SESSION, 4);
+        assert_eq!(super::CAPABILITY_DISPLAY_SIZE, 8);
         assert_eq!(CONTROL_SESSION_CLOSE_BIT, 1 << 31);
+    }
+
+    #[test]
+    fn display_heartbeat_requires_both_dimensions() {
+        let data = encode(ProtoEvent::PongDisplay {
+            alive: true,
+            width: 2560,
+            height: 1440,
+        });
+        assert_eq!(data, [16, 1, 0, 0, 10, 0, 0, 0, 5, 160]);
+        assert!(decode_wire_event(&data[..9]).is_err());
+        assert!(matches!(
+            decode_wire_event(&data),
+            Ok(WireEvent::Protocol(ProtoEvent::PongDisplay {
+                alive: true,
+                width: 2560,
+                height: 1440
+            }))
+        ));
     }
 
     #[test]
@@ -779,8 +835,9 @@ mod tests {
                 EventType::LeaveAt as u8,
                 EventType::EnterSession as u8,
                 EventType::InputSession as u8,
+                EventType::PongDisplay as u8,
             ],
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
         );
     }
 
@@ -796,6 +853,11 @@ mod tests {
             ProtoEvent::Ping,
             ProtoEvent::Pong(false),
             ProtoEvent::Pong(true),
+            ProtoEvent::PongDisplay {
+                alive: true,
+                width: 2560,
+                height: 1440,
+            },
             ProtoEvent::Hello {
                 commit: *b"01234567",
                 capabilities: u32::MAX,

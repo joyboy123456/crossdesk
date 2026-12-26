@@ -22,7 +22,7 @@ input-emulation = { path = "input-emulation", version = "0.4.0", default-feature
 input-event = { path = "input-event", version = "0.4.0" }
 lan-mouse-cli = { path = "lan-mouse-cli", version = "0.4.0" }
 lan-mouse-ipc = { path = "lan-mouse-ipc", version = "0.4.0" }
-lan-mouse-proto = { path = "lan-mouse-proto", version = "0.4.1" }
+lan-mouse-proto = { path = "lan-mouse-proto", version = "0.4.2" }
 # third-party (shared by two or more crates)
 async-trait = "0.1.81"
 bitflags = "2.6.0"
