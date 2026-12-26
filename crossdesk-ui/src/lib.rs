@@ -6,6 +6,7 @@ mod model;
 mod scan;
 mod theme;
 mod tray;
+mod updates;
 #[cfg(windows)]
 mod windows_system;
 
@@ -18,7 +19,11 @@ pub enum UiError {
     Run(String),
 }
 
-pub fn run(local_commit: [u8; 8], owns_service: bool) -> Result<(), UiError> {
+pub fn run(
+    local_commit: [u8; 8],
+    owns_service: bool,
+    version: &'static str,
+) -> Result<(), UiError> {
     let viewport = egui::ViewportBuilder::default()
         .with_title("CrossDesk")
         .with_inner_size([960.0, 680.0])
@@ -53,6 +58,7 @@ pub fn run(local_commit: [u8; 8], owns_service: bool) -> Result<(), UiError> {
                 cc,
                 local_commit,
                 owns_service,
+                version,
             )))
         }),
     )

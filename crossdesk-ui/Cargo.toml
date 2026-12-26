@@ -19,6 +19,9 @@ iconflow = { version = "1.0.0", features = ["pack-lucide"] }
 lan-mouse-ipc = { workspace = true }
 lan-mouse-proto = { workspace = true }
 log = { workspace = true }
+semver = "1"
+serde_json = { workspace = true }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 
@@ -41,4 +44,3 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 egui_kittest = { version = "0.35.0", features = ["eframe", "wgpu", "snapshot"] }
-serde_json = { workspace = true }

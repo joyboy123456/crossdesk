@@ -57,6 +57,7 @@ const WINDOWS_CLOSE_PRESSED: egui::Color32 = egui::Color32::from_rgb(178, 39, 25
 /// caption size for the densest sidebar text
 const CAPTION_SIZE_SMALL: f32 = 10.5;
 const THEME_STORAGE_KEY: &str = "crossdesk_theme";
+const UPDATE_STORAGE_KEY: &str = "crossdesk_auto_update_check";
 
 use dialogs::{Editor, Notice, PendingPosition, ScanDialog};
 use fonts::install_fonts;
@@ -90,6 +91,7 @@ pub struct CrossDeskApp {
     auth_description: String,
     auth_fingerprint: String,
     local_commit: [u8; 8],
+    updates: crate::updates::Updates,
     tray: Option<TrayController>,
     owns_service: bool,
     quit_requested: bool,
@@ -117,6 +119,7 @@ impl CrossDeskApp {
         cc: &eframe::CreationContext<'_>,
         local_commit: [u8; 8],
         owns_service: bool,
+        version: &str,
     ) -> Self {
         let tray = match TrayController::new() {
             Ok(tray) => Some(tray),
@@ -132,6 +135,7 @@ impl CrossDeskApp {
             owns_service,
             Bridge::start(cc.egui_ctx.clone()),
             tray,
+            version,
         );
         #[cfg(target_os = "macos")]
         macos_privacy::fire_initial_prompts();
@@ -144,6 +148,7 @@ impl CrossDeskApp {
         owns_service: bool,
         bridge: Bridge,
         tray: Option<TrayController>,
+        version: &str,
     ) -> Self {
         install_fonts(&cc.egui_ctx);
         theme::configure_style(&cc.egui_ctx);
@@ -182,6 +187,14 @@ impl CrossDeskApp {
             auth_description: String::new(),
             auth_fingerprint: String::new(),
             local_commit,
+            updates: crate::updates::Updates::new(
+                version,
+                local_commit,
+                cc.storage
+                    .and_then(|s| s.get_string(UPDATE_STORAGE_KEY))
+                    .as_deref()
+                    != Some("false"),
+            ),
             tray,
             owns_service,
             quit_requested: false,
@@ -205,7 +218,8 @@ impl CrossDeskApp {
 
     #[cfg(test)]
     fn for_test(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut app = Self::from_parts(cc, *b"test0000", false, Bridge::for_test(), None);
+        let mut app = Self::from_parts(cc, *b"test0000", false, Bridge::for_test(), None, "0.11.0");
+        app.updates.automatic = false;
         app.connected = true;
         app.connection_detail = "后台服务已连接".into();
         #[cfg(target_os = "macos")]
@@ -377,7 +391,9 @@ impl CrossDeskApp {
         nav.add_space(4.0);
 
         let pending = self.state.pending_authorizations.len();
-        let settings_badge = self.macos_settings_badge();
+        let settings_badge = self
+            .macos_settings_badge()
+            .or_else(|| self.updates.available.as_ref().map(|_| (1, false)));
         for (page, icon_name, label, badge) in [
             (
                 Page::Devices,
@@ -926,6 +942,7 @@ impl CrossDeskApp {
 
 impl eframe::App for CrossDeskApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(UPDATE_STORAGE_KEY, self.updates.automatic.to_string());
         storage.set_string(
             THEME_STORAGE_KEY,
             match self.selected_theme {
@@ -940,6 +957,9 @@ impl eframe::App for CrossDeskApp {
         self.handle_window_lifecycle(ctx);
         self.drain_bridge();
         self.drain_scan();
+        if self.updates.poll(ctx) {
+            self.show_notice("发现 CrossDesk 新版本，请到设置查看", false);
+        }
         self.track_session(ctx);
         ctx.request_repaint_after(Duration::from_millis(250));
     }

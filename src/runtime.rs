@@ -98,7 +98,11 @@ fn run_daemon(config: Config) -> Result<(), CrossDeskError> {
 #[cfg(feature = "gui")]
 fn run_default(_config: Config) -> Result<(), CrossDeskError> {
     let mut service = start_service_if_needed()?;
-    let result = crossdesk_ui::run(crate::config::local_commit(), service.is_some());
+    let result = crossdesk_ui::run(
+        crate::config::local_commit(),
+        service.is_some(),
+        env!("CARGO_PKG_VERSION"),
+    );
 
     if let Some(child) = service.as_mut() {
         finish_owned_service(child)?;

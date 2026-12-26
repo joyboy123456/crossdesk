@@ -272,6 +272,8 @@ By default `cargo run` starts the CrossDesk frontend. You can also run the dedic
 
 The **设备** page adds a host or IP and places it to the left, right, top, or bottom of the local screen. Enabled remote screens can also be dragged between the four available slots.
 
+Under **设置 → 软件更新**, **检查更新** checks public GitHub Releases for this platform. Automatic checks run five seconds after GUI startup and every 24 hours while running. Disable them with **自动检查更新**. The GUI checks the most recent 100 releases, recognizes hybrid previews by commit and build number, and opens the release page only on request. It never installs software automatically. The third argument to `crossdesk_ui::run` is the application package version.
+
 The **设置** page selects this computer's role: **仅控制其他设备**, **仅允许被控制**, or **双向自动**. CrossDesk keeps the live role mutually exclusive, so a computer is never controlling a peer while it is also accepting remote input. The device page shows **正在控制** or **正在被控制** while a session is active and provides an immediate disconnect action. Existing configurations default to bidirectional mode.
 
 **添加设备** scans the LAN for running CrossDesk devices and prefills the selected device's hostname, IP and port; **手动添加** is still available for manual entry. Devices answer these discovery probes on the fixed UDP port `4243`, independent of the configured service port.

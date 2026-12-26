@@ -94,6 +94,7 @@ impl CrossDeskApp {
             }
         });
 
+        self.update_section(ui);
         self.control_mode_section(ui);
 
         #[cfg(target_os = "macos")]
@@ -120,6 +121,43 @@ impl CrossDeskApp {
             });
         });
         ui.add_space(8.0);
+    }
+
+    fn update_section(&mut self, ui: &mut egui::Ui) {
+        theme::section_label(ui, "软件更新");
+        theme::full_card(ui, theme::group_frame(ui), |ui| {
+            let updates = &mut self.updates;
+            let title = format!("当前版本 {}", updates.current);
+            theme::group_row(ui, &title, Some(updates.status), |ui| {
+                if ui
+                    .add_enabled_ui(!updates.checking(), |ui| secondary_button(ui, "检查更新"))
+                    .inner
+                    .clicked()
+                {
+                    updates.start(ui.ctx());
+                }
+            });
+            if let Some(release) = &updates.available {
+                theme::group_divider(ui);
+                theme::group_row(
+                    ui,
+                    &format!("新版本 {}", release.version),
+                    Some("前往 GitHub 查看说明和下载"),
+                    |ui| {
+                        if secondary_button(ui, "查看新版本").clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(release.url()));
+                        }
+                    },
+                );
+            }
+            theme::group_divider(ui);
+            toggle_row(
+                ui,
+                &mut updates.automatic,
+                "自动检查更新",
+                "启动后及每 24 小时检查一次，仅提醒",
+            );
+        });
     }
 
     fn control_mode_section(&mut self, ui: &mut egui::Ui) {

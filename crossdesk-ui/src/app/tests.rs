@@ -105,6 +105,46 @@ fn theme_button_switches_between_dark_and_light() {
 }
 
 #[test]
+fn update_settings_can_be_toggled_without_contacting_the_daemon() {
+    let mut harness = Harness::builder()
+        .with_size(Vec2::new(960.0, 950.0))
+        .build_eframe(|cc| CrossDeskApp::for_test(cc));
+    harness.state_mut().page = Page::Settings;
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "检查更新");
+    harness.get_by_label("当前版本 0.11.0");
+    harness.get_by_label("自动检查更新").click();
+    harness.step();
+    assert!(harness.state().updates.automatic);
+    assert!(harness.state().bridge.try_test_request().is_none());
+}
+
+#[test]
+#[ignore = "requires GitHub access"]
+fn manual_update_check_works_when_automatic_checks_are_off() {
+    let mut harness = Harness::builder()
+        .with_size(Vec2::new(960.0, 950.0))
+        .build_eframe(|cc| CrossDeskApp::for_test(cc));
+    harness.state_mut().page = Page::Settings;
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "检查更新")
+        .click();
+    harness.step();
+    assert!(harness.state().updates.checking());
+    let deadline = Instant::now() + Duration::from_secs(16);
+    while harness.state().updates.checking() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        harness.step();
+    }
+    assert!(matches!(
+        harness.state().updates.status,
+        "有新版本" | "未发现更新"
+    ));
+    assert!(!harness.state().updates.automatic);
+}
+
+#[test]
 fn clipboard_checkbox_sends_persistent_setting_request() {
     let mut harness = app_harness();
     harness.state_mut().page = Page::Settings;
