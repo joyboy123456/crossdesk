@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 case "$1" in
     x86_64) debarch=amd64 ;;
     aarch64) debarch=arm64

@@ -5,7 +5,7 @@ bash scripts/makeicns.sh
 app=target/bundle/CrossDesk.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" target/dist
 lipo -create target/{aarch64,x86_64}-apple-darwin/release/crossdesk -output "$app/Contents/MacOS/crossdesk"
-lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/crossdesk"
+lipo "$app/Contents/MacOS/crossdesk" -verify_arch arm64 x86_64
 cp target/icon.icns target/menubar-template.png "$app/Contents/Resources/"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 cat > "$app/Contents/Info.plist" <<EOF
