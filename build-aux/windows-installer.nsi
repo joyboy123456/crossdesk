@@ -26,6 +26,14 @@ Unicode true
 !ifndef OUTFILE
   !define OUTFILE "CrossDesk-Setup.exe"
 !endif
+!ifdef NSIS_WIN32_MAKENSIS
+  !define SEP "\"
+!else
+  !define SEP "/"
+!endif
+!ifndef BINARY_DIR
+  !define BINARY_DIR "${SOURCE_DIR}${SEP}target${SEP}release"
+!endif
 
 Name "${APPNAME} ${VERSION}"
 OutFile "${OUTFILE}"
@@ -45,7 +53,7 @@ VIAddVersionKey "LegalCopyright" ""
 !define MUI_FINISHPAGE_RUN "$INSTDIR\CrossDesk.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${APPNAME} now"
 
-!insertmacro MUI_PAGE_LICENSE "${SOURCE_DIR}\LICENSE"
+!insertmacro MUI_PAGE_LICENSE "${SOURCE_DIR}${SEP}LICENSE"
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -62,9 +70,9 @@ Section "${APPNAME} (required)" SecCore
   SetOutPath "$INSTDIR"
   ; cargo names the binary lowercase; ship it under the display name. Renaming
   ; after the fact would be a no-op on a case-insensitive filesystem.
-  File /oname=CrossDesk.exe "${SOURCE_DIR}\target\release\crossdesk.exe"
-  File "${SOURCE_DIR}\target\release\lan-mouse.exe"
-  File "${SOURCE_DIR}\LICENSE"
+  File /oname=CrossDesk.exe "${BINARY_DIR}${SEP}crossdesk.exe"
+  File "${BINARY_DIR}${SEP}lan-mouse.exe"
+  File "${SOURCE_DIR}${SEP}LICENSE"
 
   CreateDirectory "$SMPROGRAMS\${APPNAME}"
   CreateShortcut "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" "$INSTDIR\CrossDesk.exe"
@@ -80,7 +88,7 @@ Section "${APPNAME} (required)" SecCore
   WriteUninstaller "$INSTDIR\uninstall.exe"
 SectionEnd
 
-Section "Start with Windows" SecAutostart
+Section /o "Start with Windows" SecAutostart
   WriteRegStr HKCU "${RUN_KEY}" "${APPNAME}" '"$INSTDIR\CrossDesk.exe"'
 SectionEnd
 

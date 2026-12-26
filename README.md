@@ -110,8 +110,8 @@ dnf install lan-mouse
 
 First make sure to [install the necessary dependencies](#installing-dependencies-for-development--compiling-from-source).
 
-Precompiled release binaries for Windows, MacOS and Linux are available in the [releases section](https://github.com/feschber/lan-mouse/releases).
-For Windows, the depenedencies are included in the .zip file, for other operating systems see [Installing Dependencies](#installing-dependencies-for-development--compiling-from-source).
+Precompiled CrossDesk binaries are available in the [releases section](https://github.com/joyboy123456/crossdesk/releases).
+For Windows, use the installer or extract the portable ZIP. See the [desktop build guide](docs/DESKTOP_BUILD.md) for local packaging and the private Jenkins workflow.
 
 Alternatively, the `crossdesk` GUI and compatible `lan-mouse` CLI can be compiled from source (see below).
 
@@ -275,6 +275,8 @@ The **设备** page adds a host or IP and places it to the left, right, top, or 
 The **设置** page selects this computer's role: **仅控制其他设备**, **仅允许被控制**, or **双向自动**. CrossDesk keeps the live role mutually exclusive, so a computer is never controlling a peer while it is also accepting remote input. The device page shows **正在控制** or **正在被控制** while a session is active and provides an immediate disconnect action. Existing configurations default to bidirectional mode.
 
 **添加设备** scans the LAN for running CrossDesk devices and prefills the selected device's hostname, IP and port; **手动添加** is still available for manual entry. Devices answer these discovery probes on the fixed UDP port `4243`, independent of the configured service port.
+
+On Windows, discovery sends subnet broadcasts from active physical Ethernet and Wi-Fi adapters, starting with Ethernet. If none can send, it falls back to the system broadcast. The scanner retries once within two seconds. When a peer shares this computer's hostname (ignoring case), the editor uses only its IP and port to avoid resolving the name back to this computer.
 
 On the remote device, use the **授权** page to approve the local device fingerprint. The local fingerprint is shown on the same page.
 It is of the form "aa:bb:cc:..."

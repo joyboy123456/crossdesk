@@ -1,6 +1,9 @@
 //! The modal dialogs, and the transient state they own.
 
-use std::time::{Duration, Instant};
+use std::{
+    net::IpAddr,
+    time::{Duration, Instant},
+};
 
 use async_channel::Receiver;
 use eframe::egui::{
@@ -30,6 +33,7 @@ pub(crate) struct Editor {
 /// with it the channel) is gone.
 pub(crate) struct ScanDialog {
     rx: Receiver<ScanEvent>,
+    local_ips: Vec<IpAddr>,
     pub(crate) devices: Vec<FoundDevice>,
     pub(crate) scanning: bool,
     pub(crate) error: Option<String>,
@@ -60,6 +64,7 @@ impl ScanDialog {
     fn from_receiver(rx: Receiver<ScanEvent>) -> Self {
         Self {
             rx,
+            local_ips: Vec::new(),
             devices: Vec::new(),
             scanning: true,
             error: None,
@@ -275,6 +280,7 @@ impl CrossDeskApp {
         };
         while let Ok(event) = scan.rx.try_recv() {
             match event {
+                ScanEvent::LocalAddresses(ips) => scan.local_ips = ips,
                 ScanEvent::Found(device) => {
                     let known = scan
                         .devices
@@ -307,11 +313,11 @@ impl CrossDeskApp {
         })
     }
 
-    /// The scanner sees this machine too; adding it would share input with
-    /// itself. The heuristic (announced hostname + port match ours) can
-    /// misfire on a hostname collision - then the user simply cannot add
-    /// that namesake from the scan list and can still use 手动添加.
+    /// Fall back to hostname and port only without an interface snapshot.
     fn is_local_device(&self, device: &FoundDevice) -> bool {
+        if let Some(scan) = self.scan.as_ref().filter(|scan| !scan.local_ips.is_empty()) {
+            return scan.local_ips.contains(&device.addr);
+        }
         !device.hostname.is_empty()
             && device.hostname == self.local_hostname
             && device.port.to_string() == self.local_port
@@ -451,7 +457,13 @@ impl CrossDeskApp {
                     self.editor = Some(Editor {
                         handle: None,
                         draft: DeviceDraft {
-                            hostname: device.hostname.clone(),
+                            // A namesake may resolve back to this machine.
+                            hostname: if device.hostname.eq_ignore_ascii_case(&self.local_hostname)
+                            {
+                                String::new()
+                            } else {
+                                device.hostname.clone()
+                            },
                             ips: device.addr.to_string(),
                             port: device.port.to_string(),
                             ..Default::default()

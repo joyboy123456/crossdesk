@@ -15,13 +15,33 @@ use std::{
 
 use async_channel::{Receiver, Sender};
 use eframe::egui;
+use futures::future::join_all;
 use lan_mouse_proto::discovery::{Announcement, DISCOVERY_PORT, DISCOVERY_PROBE};
+use tokio::{
+    net::UdpSocket,
+    time::{Instant, timeout_at},
+};
+
+#[cfg(windows)]
+mod adapters;
 
 /// how long one scan listens for announcements
 const SCAN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// bounded per scan; far beyond plausible device counts on a LAN
 const SCAN_EVENT_CAPACITY: usize = 64;
+
+#[derive(Debug)]
+struct Target {
+    source: Ipv4Addr,
+    destination: SocketAddr,
+}
+
+#[derive(Default)]
+struct ScanPlan {
+    targets: Vec<Target>,
+    local_ips: Vec<IpAddr>,
+}
 
 /// A device that answered a discovery probe.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,6 +65,7 @@ impl FoundDevice {
 }
 
 pub enum ScanEvent {
+    LocalAddresses(Vec<IpAddr>),
     Found(FoundDevice),
     /// the scan could not run at all (e.g. no usable network socket)
     Failed(String),
@@ -72,56 +93,83 @@ fn run_worker(tx: Sender<ScanEvent>, ctx: egui::Context) {
 }
 
 async fn scan(tx: Sender<ScanEvent>, ctx: egui::Context) {
-    let target = SocketAddr::from((Ipv4Addr::BROADCAST, DISCOVERY_PORT));
-    if let Err(error) = scan_target(target, &tx, &ctx).await {
-        emit(&tx, &ctx, ScanEvent::Failed(error));
+    #[cfg(windows)]
+    let plan = adapters::scan_plan().unwrap_or_else(|error| {
+        log::warn!("could not enumerate Windows IPv4 interfaces: {error}");
+        ScanPlan::default()
+    });
+    #[cfg(not(windows))]
+    let plan = ScanPlan::default();
+
+    if !plan.local_ips.is_empty() {
+        emit(&tx, &ctx, ScanEvent::LocalAddresses(plan.local_ips));
+    }
+    // Start all physical LANs in the same time window, Ethernet first.
+    let results = join_all(
+        plan.targets
+            .iter()
+            .map(|target| scan_target(target, &tx, &ctx)),
+    )
+    .await;
+    if !results.iter().any(Result::is_ok) {
+        let fallback = Target {
+            source: Ipv4Addr::UNSPECIFIED,
+            destination: (Ipv4Addr::BROADCAST, DISCOVERY_PORT).into(),
+        };
+        if let Err(error) = scan_target(&fallback, &tx, &ctx).await {
+            emit(&tx, &ctx, ScanEvent::Failed(error));
+        }
     }
     emit(&tx, &ctx, ScanEvent::Finished);
 }
 
 async fn scan_target(
-    target: SocketAddr,
+    target: &Target,
     tx: &Sender<ScanEvent>,
     ctx: &egui::Context,
 ) -> Result<(), String> {
-    let socket = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+    log::debug!("LAN discovery: {} -> {}", target.source, target.destination);
+    let socket = UdpSocket::bind((target.source, 0))
         .await
         .map_err(|error| format!("无法创建扫描套接字：{error}"))?;
     socket
         .set_broadcast(true)
         .map_err(|error| format!("无法启用广播：{error}"))?;
-    socket
-        .send_to(DISCOVERY_PROBE, target)
-        .await
-        .map_err(|error| format!("无法发送探测包：{error}"))?;
-
     let mut seen = HashSet::new();
     // comfortably larger than any encoded announcement (281 bytes)
     let mut buf = [0u8; 512];
-    loop {
-        let received = tokio::time::timeout(SCAN_TIMEOUT, socket.recv_from(&mut buf)).await;
-        let Ok(Ok((len, peer))) = received else {
-            // timeout (window over) or a transient recv error: either way the
-            // scan is done - errors on an unconnected UDP socket are not
-            // worth surfacing mid-scan
-            return Ok(());
-        };
-        let Some(announcement) = Announcement::decode(&buf[..len]) else {
-            continue;
-        };
-        if !seen.insert(peer.ip()) {
-            continue;
+    // Retry once without extending the scan for every reply.
+    let start = Instant::now();
+    for deadline in [start + SCAN_TIMEOUT / 2, start + SCAN_TIMEOUT] {
+        if tx.is_closed() || Instant::now() >= deadline {
+            break;
         }
-        emit(
-            tx,
-            ctx,
-            ScanEvent::Found(FoundDevice {
-                hostname: announcement.hostname,
-                addr: peer.ip(),
-                port: announcement.port,
-            }),
-        );
+        socket
+            .send_to(DISCOVERY_PROBE, target.destination)
+            .await
+            .map_err(|error| format!("无法发送探测包：{error}"))?;
+        while Instant::now() < deadline {
+            let Ok(Ok((len, peer))) = timeout_at(deadline, socket.recv_from(&mut buf)).await else {
+                break;
+            };
+            let Some(announcement) = Announcement::decode(&buf[..len]) else {
+                continue;
+            };
+            if !seen.insert(peer.ip()) {
+                continue;
+            }
+            emit(
+                tx,
+                ctx,
+                ScanEvent::Found(FoundDevice {
+                    hostname: announcement.hostname,
+                    addr: peer.ip(),
+                    port: announcement.port,
+                }),
+            );
+        }
     }
+    Ok(())
 }
 
 fn emit(tx: &Sender<ScanEvent>, ctx: &egui::Context, event: ScanEvent) {
@@ -151,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn scan_collects_announcements_and_ignores_garbage() {
+    fn scan_retries_and_ignores_garbage_and_duplicate_replies() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .enable_time()
@@ -168,23 +216,37 @@ mod tests {
                 let mut buf = [0u8; 64];
                 let (len, peer) = responder.recv_from(&mut buf).await.expect("receive probe");
                 assert_eq!(&buf[..len], DISCOVERY_PROBE);
+                assert_eq!(peer.ip(), Ipv4Addr::LOCALHOST);
+                // Drop the first probe and answer only the retry.
+                let (len, retry_peer) = responder.recv_from(&mut buf).await.expect("receive retry");
+                assert_eq!(retry_peer, peer);
+                assert_eq!(&buf[..len], DISCOVERY_PROBE);
                 let announcement = Announcement::new(4242, "test-peer").expect("valid");
-                responder
-                    .send_to(&announcement.encode(), peer)
-                    .await
-                    .expect("send announcement");
                 // garbage must not crash or produce an event
                 responder
                     .send_to(b"garbage", peer)
                     .await
                     .expect("send garbage");
+                for _ in 0..2 {
+                    responder
+                        .send_to(&announcement.encode(), peer)
+                        .await
+                        .expect("send announcement");
+                }
             });
 
             let (tx, rx) = async_channel::bounded(SCAN_EVENT_CAPACITY);
-            scan_target(responder_addr, &tx, &egui::Context::default())
+            let target = Target {
+                source: Ipv4Addr::LOCALHOST,
+                destination: responder_addr,
+            };
+            scan_target(&target, &tx, &egui::Context::default())
                 .await
                 .expect("scan succeeds");
-            answer.await.expect("responder done");
+            tokio::time::timeout(SCAN_TIMEOUT, answer)
+                .await
+                .expect("missing retry")
+                .expect("responder done");
 
             let mut found = Vec::new();
             while let Ok(ScanEvent::Found(device)) = rx.try_recv() {

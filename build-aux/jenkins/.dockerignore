@@ -1,0 +1,4 @@
+*
+!agent.Dockerfile
+!controller.Dockerfile
+!publisher.Dockerfile

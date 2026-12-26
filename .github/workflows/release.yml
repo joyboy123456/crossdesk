@@ -1,210 +1,50 @@
-name: "Release"
-run-name: "Release - ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || github.event.inputs.name || github.ref_name }}"
-
+name: CrossDesk macOS
+run-name: "CrossDesk macOS ${{ inputs.request_id }}"
 on:
-  push:
-    branches: [ "main" ]
-    tags:
-      - v**
   workflow_dispatch:
     inputs:
-      name:
-        description: 'Development release name'
-        required: false
-        default: ''
+      request_id:
+        description: Jenkins request identifier
+        required: true
+        type: string
+      commit:
+        description: Full source commit
+        required: true
+        type: string
+      fast:
+        description: Fast build
+        type: boolean
+        default: false
 
-env:
-  CARGO_TERM_COLOR: always
+permissions:
+  contents: read
 
 jobs:
-  linux-release-build:
-    runs-on: ubuntu-22.04
-    steps:
-    - uses: actions/checkout@v6
-    - name: install dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install libx11-dev libxtst-dev
-    - name: Release Build
-      run: |
-        cargo build --release --bins
-        cp target/release/crossdesk CrossDesk-linux-x86_64
-        cp target/release/lan-mouse lan-mouse-cli-linux-x86_64
-    - name: Install cargo bundle
-      run: cargo install cargo-bundle
-    - name: Bundle
-      run: |
-        cargo bundle --release --bin crossdesk
-    - name: Upload build artifact
-      uses: actions/upload-artifact@v6
-      with:
-        name: crossdesk-linux-x86_64
-        path: |
-          CrossDesk-linux-x86_64
-          lan-mouse-cli-linux-x86_64
-          target/release/bundle/deb/*.deb
-          target/release/bundle/appimage/*.AppImage
-
-  linux-arm64-release-build:
-    runs-on: ubuntu-22.04-arm
-    steps:
-    - uses: actions/checkout@v6
-    - name: install dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install libx11-dev libxtst-dev
-    - name: Release Build
-      run: |
-        cargo build --release --bins
-        cp target/release/crossdesk CrossDesk-linux-arm64
-        cp target/release/lan-mouse lan-mouse-cli-linux-arm64
-    - name: Install cargo bundle
-      run: cargo install cargo-bundle
-    - name: Bundle
-      run: |
-        cargo bundle --release --bin crossdesk
-    - name: Upload build artifact
-      uses: actions/upload-artifact@v6
-      with:
-        name: crossdesk-linux-arm64
-        path: |
-          CrossDesk-linux-arm64
-          lan-mouse-cli-linux-arm64
-          target/release/bundle/deb/*.deb
-          target/release/bundle/appimage/*.AppImage
-
-  windows-release-build:
-    runs-on: windows-latest
-    steps:
-    - uses: actions/checkout@v6
-    - name: Release Build
-      run: cargo build --release --bins
-    - name: Create Archive
-      run: |
-        mkdir "crossdesk-windows"
-        Copy-Item -Path "target\release\crossdesk.exe" -Destination "crossdesk-windows\CrossDesk.exe"
-        Copy-Item -Path "target\release\lan-mouse.exe" -Destination "crossdesk-windows\lan-mouse.exe"
-        Compress-Archive -Path "crossdesk-windows\*" -DestinationPath crossdesk-windows-x86_64.zip
-    - name: Build installer
-      run: |
-        choco install nsis -y --no-progress
-        $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' |
-          Select-Object -First 1).Matches.Groups[1].Value
-        $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
-        & $makensis /DVERSION=$version /DSOURCE_DIR=$PWD `
-          /DOUTFILE="$PWD\CrossDesk-Setup-x86_64.exe" build-aux\windows-installer.nsi
-        if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
-    - name: Upload build artifact
-      uses: actions/upload-artifact@v6
-      with:
-        name: crossdesk-windows-x86_64
-        path: |
-          crossdesk-windows-x86_64.zip
-          CrossDesk-Setup-x86_64.exe
-
-  macos-release-build:
-    runs-on: macos-15-intel
-    steps:
-    - uses: actions/checkout@v6
-    - name: install dependencies
-      run: |
-        brew install imagemagick librsvg
-    - name: Release Build
-      run: |
-        cargo build --release --bins
-    - name: Make icns
-      run: scripts/makeicns.sh
-    - name: Install cargo bundle
-      run: cargo install cargo-bundle
-    - name: Bundle
-      run: |
-        cargo bundle --release --bin crossdesk
-    - name: Package bundle
-      run: |
-        (cd target/release/bundle/osx && zip -r "crossdesk-macos-intel.zip" "CrossDesk.app")
-        cp target/release/bundle/dmg/CrossDesk.dmg target/release/bundle/dmg/CrossDesk-macos-intel.dmg
-    - name: Upload build artifact
-      uses: actions/upload-artifact@v6
-      with:
-        name: crossdesk-macos-intel
-        path: |
-          target/release/bundle/osx/crossdesk-macos-intel.zip
-          target/release/bundle/dmg/CrossDesk-macos-intel.dmg
-
-  macos-arm64-release-build:
+  macos:
     runs-on: macos-15
+    timeout-minutes: 60
     steps:
-    - uses: actions/checkout@v6
-    - name: install dependencies
-      run: |
-        brew install imagemagick librsvg
-    - name: Release Build
-      run: |
-        cargo build --release --bins
-    - name: Make icns
-      run: scripts/makeicns.sh
-    - name: Install cargo bundle
-      run: cargo install cargo-bundle
-    - name: Bundle
-      run: |
-        cargo bundle --release --bin crossdesk
-    - name: Package bundle
-      run: |
-        (cd target/release/bundle/osx && zip -r "crossdesk-macos-arm64.zip" "CrossDesk.app")
-        cp target/release/bundle/dmg/CrossDesk.dmg target/release/bundle/dmg/CrossDesk-macos-arm64.dmg
-    - name: Upload build artifact
-      uses: actions/upload-artifact@v6
-      with:
-        name: crossdesk-macos-arm64
-        path: |
-          target/release/bundle/osx/crossdesk-macos-arm64.zip
-          target/release/bundle/dmg/CrossDesk-macos-arm64.dmg
-
-  release:
-    name: "Release"
-    needs: [windows-release-build, linux-release-build, linux-arm64-release-build, macos-release-build, macos-arm64-release-build]
-    if: ${{ always() && !cancelled() && (needs.windows-release-build.result == 'success' || needs.macos-release-build.result == 'success' || needs.macos-arm64-release-build.result == 'success' || needs.linux-release-build.result == 'success' || needs.linux-arm64-release-build.result == 'success') }}
-    runs-on: "ubuntu-latest"
-    # creating a release writes to the repository; without this the job fails
-    # with a 403 wherever the default token is read-only
-    permissions:
-      contents: write
-    steps:
-    - name: Download build artifacts
-      uses: actions/download-artifact@v4
-      with:
-        path: artifacts
-    - name: Collect release files
-      run: |
-        mkdir -p release-assets
-        find artifacts -type f \( \
-          -name 'CrossDesk-Setup-*.exe' -o \
-          -name 'CrossDesk-macos-*.dmg' -o \
-          -name 'crossdesk-*.zip' -o \
-          -name 'CrossDesk-linux-*' -o \
-          -name 'lan-mouse-cli-linux-*' -o \
-          -name '*.deb' -o \
-          -name '*.AppImage' \
-        \) -exec cp {} release-assets/ \;
-        ls -la release-assets
-    - name: Get short SHA
-      id: vars
-      run: echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-    - name: Create Pre-Release
-      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-      uses: softprops/action-gh-release@v2
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        tag_name: ${{ format('{0}-{1}', github.event.inputs.name || github.ref_name, steps.vars.outputs.short_sha) }}
-        name: ${{ format('{0}-{1}', github.event.inputs.name || github.ref_name, steps.vars.outputs.short_sha) }}
-        prerelease: true
-        generate_release_notes: true
-        files: release-assets/*
-    - name: Create Tagged Release
-      if: startsWith(github.ref, 'refs/tags/')
-      uses: softprops/action-gh-release@v2
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        name: ${{ github.ref_name }}
-        generate_release_notes: true
-        files: release-assets/*
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Verify source revision
+        env:
+          REVISION: ${{ inputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$REVISION"
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build tools
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          brew install imagemagick librsvg
+      - name: Package universal application
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ inputs.fast && 'thin' || 'fat' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.fast && '8' || '1' }}
+        run: bash scripts/package-macos.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: crossdesk-macos-universal
+          path: target/dist/*
+          if-no-files-found: error
+          retention-days: 7

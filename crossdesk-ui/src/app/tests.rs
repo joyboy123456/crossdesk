@@ -306,6 +306,43 @@ fn scan_dialog_lists_found_devices_and_prefills_editor() {
 }
 
 #[test]
+fn scan_distinguishes_a_namesake_and_connects_by_ip_only() {
+    use crate::scan::{FoundDevice, ScanEvent};
+    let mut harness = app_harness();
+    harness.state_mut().local_hostname = "DeskPC".into();
+    harness
+        .get_by_role_and_label(Role::Button, "添加设备")
+        .click();
+    harness.run_steps(2);
+    let scan = harness.state().scan.as_ref().unwrap();
+    let local = "192.0.2.10".parse().unwrap();
+    let remote = "192.0.2.11".parse().unwrap();
+    scan.inject(ScanEvent::LocalAddresses(vec![local]));
+    for (addr, hostname) in [(local, "deskpc"), (remote, "DeskPC")] {
+        scan.inject(ScanEvent::Found(FoundDevice {
+            hostname: hostname.into(),
+            addr,
+            port: lan_mouse_ipc::DEFAULT_PORT,
+        }));
+    }
+    scan.inject(ScanEvent::Finished);
+    harness.step();
+    harness.get_by_label("本机");
+    harness.get_by_role_and_label(Role::Button, "添加").click();
+    harness.step();
+    let config = harness
+        .state()
+        .editor
+        .as_ref()
+        .unwrap()
+        .draft
+        .validate()
+        .unwrap();
+    assert_eq!(config.hostname, None);
+    assert_eq!(config.fix_ips, vec![remote]);
+}
+
+#[test]
 fn scan_dialog_marks_known_and_local_devices_without_add_button() {
     let mut harness = app_harness();
     add_active_screen(harness.state_mut(), 5, Position::Right, "mac-mini", true);

@@ -1,0 +1,85 @@
+// Only build named branches of the upstream repository. Never fetch fork PR refs.
+properties([disableConcurrentBuilds(), buildDiscarder(logRotator(numToKeepStr: '15')),
+    parameters([
+        string(name: 'BRANCH', defaultValue: 'main', description: '可信的 GitHub 分支'),
+        string(name: 'RELEASE_VERSION', defaultValue: '', description: '留空使用 Cargo.toml 版本，填写时必须一致'),
+        booleanParam(name: 'WINDOWS', defaultValue: true, description: 'Windows x64 安装包和 ZIP'),
+        booleanParam(name: 'LINUX', defaultValue: true, description: 'Linux x64 DEB 和压缩包'),
+        booleanParam(name: 'ARM64', defaultValue: false, description: 'Linux ARM64 DEB 和压缩包'),
+        booleanParam(name: 'MACOS', defaultValue: true, description: 'macOS 通用版，使用 GitHub Actions'),
+        booleanParam(name: 'FAST', defaultValue: true, description: '快速模式，关闭时使用完整优化'),
+        booleanParam(name: 'TESTS', defaultValue: true, description: '运行协议和 IPC 测试'),
+        booleanParam(name: 'PUBLISH', defaultValue: true, description: '汇总后发布到 GitHub Releases'),
+        booleanParam(name: 'STABLE', defaultValue: false, description: '正式版并标记为 Latest，要求 main、完整优化和测试')
+    ])])
+timeout(time: 100, unit: 'MINUTES') {
+    def branch = params.BRANCH ?: 'main'
+    if (!(branch ==~ /[A-Za-z0-9][A-Za-z0-9._\/-]*/)) error('分支名称无效')
+    if (!(params.WINDOWS || params.LINUX || params.ARM64 || params.MACOS)) error('请至少选择一个平台')
+    if (params.STABLE && (branch != 'main' || params.FAST || !params.TESTS || !params.PUBLISH))
+        error('正式版要求 main 分支、完整优化、启用测试和发布')
+
+    def opts = ['WINDOWS','LINUX','ARM64','MACOS','FAST','PUBLISH','STABLE'].collect { key -> "${key}=${params[key]}" }
+    node('windows-cross') {
+        stage('拉取 GitHub 源码') {
+            deleteDir()
+            withEnv(["SOURCE_BRANCH=$branch"]) {
+                sh '''
+                    git check-ref-format --branch "$SOURCE_BRANCH"
+                    git init -q
+                    git fetch --no-tags --depth=1 https://github.com/joyboy123456/crossdesk.git "refs/heads/$SOURCE_BRANCH"
+                    git checkout -q --detach FETCH_HEAD
+                '''
+            }
+            def sha = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+            def ver = sh(script: '''python3 -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])' ''', returnStdout: true).trim()
+            if (params.RELEASE_VERSION && params.RELEASE_VERSION != ver) error('版本与 Cargo.toml 不匹配')
+            currentBuild.description = "$branch · $ver · ${sha.take(12)}"
+            opts += ["REVISION=$sha", "VERSION=$ver"]
+        }
+        withEnv(opts) {
+            parallel(
+                '沙盒': {
+                    if (params.TESTS) {
+                        stage('协议测试') { sh 'cargo test --locked -p lan-mouse-proto -p lan-mouse-ipc' }
+                    }
+                    def profile = params.FAST ? ['CARGO_PROFILE_RELEASE_LTO=thin','CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8'] : []
+                    withEnv(profile) {
+                        if (params.WINDOWS) {
+                            stage('Windows x64') {
+                                sh '''bash scripts/package-windows.sh
+                                    mkdir -p target/dist
+                                    cp target/windows/CrossDesk-Setup-x86_64.exe target/windows/crossdesk-windows-x86_64.zip target/dist/'''
+                            }
+                        }
+                        if (params.LINUX) { stage('Linux x64') { sh 'bash scripts/package-linux.sh x86_64' } }
+                        if (params.ARM64) { stage('Linux ARM64') { sh 'bash scripts/package-linux.sh aarch64' } }
+                    }
+                    if (params.WINDOWS || params.LINUX || params.ARM64) {
+                        dir('target/dist') { stash name: 'local', includes: '*' }
+                    }
+                },
+                '苹果': {
+                    if (params.MACOS) {
+                        stage('macOS · GitHub Actions') {
+                            node('windows-publisher') {
+                                deleteDir()
+                                sh 'bash /opt/hybrid.sh macos'
+                                dir('dist') { stash name: 'apple', includes: '*' }
+                            }
+                        }
+                    }
+                }
+            )
+        }
+    }
+    stage('校验并统一发布') {
+        node('windows-publisher') {
+            deleteDir()
+            if (params.WINDOWS || params.LINUX || params.ARM64) unstash 'local'
+            if (params.MACOS) unstash 'apple'
+            withEnv(opts) { sh 'bash /opt/hybrid.sh release' }
+            archiveArtifacts artifacts: '*', fingerprint: true
+        }
+    }
+}

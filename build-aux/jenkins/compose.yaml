@@ -1,0 +1,44 @@
+name: crossdesk-ci
+services:
+  controller:
+    image: crossdesk-controller:local
+    build:
+      context: .
+      dockerfile: controller.Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18080:8080"
+    environment:
+      JAVA_OPTS: -Djenkins.install.runSetupWizard=false -Xmx1g
+    volumes:
+      - ../data/home:/var/jenkins_home
+      - ./init.groovy:/var/jenkins_home/init.groovy.d/crossdesk.groovy:ro
+      - ./Jenkinsfile:/opt/Jenkinsfile:ro
+      - ./Jenkinsfile.hybrid:/opt/Jenkinsfile.hybrid:ro
+      - ./auth:/auth
+      - ./publish-auth:/publish-auth
+  publisher:
+    image: crossdesk-publisher:local
+    build:
+      context: .
+      dockerfile: publisher.Dockerfile
+    depends_on: [controller]
+    restart: unless-stopped
+    volumes:
+      - ../data/publish:/home/jenkins
+      - ../data/publish/.jenkins:/home/jenkins/.jenkins
+      - ../data/publish/agent:/home/jenkins/agent
+      - ./publish-auth:/publish-auth:ro
+      - ./publish.sh:/opt/publish.sh:ro
+      - ./hybrid.sh:/opt/hybrid.sh:ro
+  worker:
+    image: crossdesk-agent:local
+    build:
+      context: .
+      dockerfile: agent.Dockerfile
+    depends_on: [controller]
+    restart: unless-stopped
+    volumes:
+      - ../data/work:/home/jenkins
+      - ./auth:/auth:ro
+      - ../source:/source:ro
