@@ -771,6 +771,14 @@ fn scan_status(ui: &mut egui::Ui, scanning: bool, error: Option<&str>) {
                     .color(palette.text_muted),
             );
         }
+        #[cfg(target_os = "macos")]
+        if !scanning {
+            ui.label(
+                RichText::new("请在“系统设置 → 隐私与安全性 → 本地网络”中允许 CrossDesk")
+                    .size(theme::CAPTION_SIZE)
+                    .color(palette.text_muted),
+            );
+        }
     });
 }
 

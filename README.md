@@ -1,5 +1,7 @@
 # Lan Mouse
 
+**[Download CrossDesk for Mac (Apple Silicon and Intel)](https://github.com/joyboy123456/crossdesk/releases)** · [macOS installation](#macos-installation)
+
 [![CI](https://github.com/feschber/lan-mouse/actions/workflows/rust.yml/badge.svg)](https://github.com/feschber/lan-mouse/actions/workflows/rust.yml) [![Cachix](https://github.com/feschber/lan-mouse/actions/workflows/cachix.yml/badge.svg)](https://github.com/feschber/lan-mouse/actions/workflows/cachix.yml) [![Release](https://github.com/feschber/lan-mouse/actions/workflows/release.yml/badge.svg)](https://github.com/feschber/lan-mouse/actions/workflows/release.yml)
 
 [![crates.io](https://img.shields.io/crates/v/lan-mouse.svg)](https://crates.io/crates/lan-mouse)  [![license](https://img.shields.io/crates/l/lan-mouse.svg)](https://github.com/feschber/lan-mouse/blob/main/Cargo.toml)
@@ -92,17 +94,14 @@ dnf install lan-mouse
 ```
 </details>
 
-<details>
-    <summary>MacOS</summary>
+### macOS installation
 
-- Download the package for your Mac (Intel or ARM) from the releases page
-- Unzip it
-- Remove the quarantine with `xattr -rd com.apple.quarantine "CrossDesk.app"`
-- Launch the app
-- Use the menu bar item to open the settings window or quit CrossDesk. Bundled macOS builds run as a menu bar app and do not keep a Dock icon visible.
-- Grant Accessibility and Input Monitoring permissions when prompted, then restart CrossDesk from the settings page.
+1. Download `CrossDesk-macos-universal.dmg` from [CrossDesk releases](https://github.com/joyboy123456/crossdesk/releases), including pre-releases. The same app runs on Apple Silicon and Intel.
+2. Open the disk image and drag **CrossDesk** into **Applications**. If you downloaded the ZIP, unzip it and move the app to **Applications**.
+3. Launch CrossDesk from **Applications**. Preview builds are ad-hoc signed and have no Apple notarization. If macOS blocks a verified download, choose **System Settings → Privacy & Security → Open Anyway**.
+4. Allow **Accessibility** and **Input Monitoring** when prompted. Restart from CrossDesk settings after granting permissions. Allow **Local Network** access when prompted to find and connect to nearby devices.
 
-</details>
+Use the menu bar icon to reopen the window or quit CrossDesk.
 
 
 <details>
@@ -207,13 +206,11 @@ The `pre-commit` script runs `cargo fmt --all` (and fails if files were modified
     <summary>MacOS</summary>
 
 ```sh
-# Install bundling tools (the GUI itself has no GTK/libadwaita dependency)
-brew install imagemagick
-cargo install cargo-bundle
-# Create the macOS icon file
-scripts/makeicns.sh
-# Create CrossDesk.app
-cargo bundle --release --bin crossdesk
+# Build the universal app, ZIP and drag-to-install DMG
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+brew install imagemagick librsvg
+bash scripts/package-macos.sh
+# App in target/bundle/, installers in target/dist/
 ```
 </details>
 

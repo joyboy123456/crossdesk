@@ -31,6 +31,9 @@ eframe = { version = "0.35.0", default-features = false, features = ["wayland", 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.24.1", default-features = false }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { version = "0.26.4", default-features = false, features = ["net"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",

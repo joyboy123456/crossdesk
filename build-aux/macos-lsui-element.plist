@@ -2,6 +2,8 @@
   <true/>
   <key>NSAppSleepDisabled</key>
   <true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>CrossDesk uses your local network to discover and connect to computers for keyboard, mouse and clipboard sharing.</string>
   <key>NSInputMonitoringUsageDescription</key>
   <string>CrossDesk needs Input Monitoring access to capture keyboard and mouse input and forward it to remote machines on your network.</string>
   <key>NSAppleEventsUsageDescription</key>

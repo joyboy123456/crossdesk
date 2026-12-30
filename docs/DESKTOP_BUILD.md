@@ -100,28 +100,27 @@ ssh sandcf 'docker compose -f crossdesk-ci/ops/compose.yaml exec -T controller c
 
 ## macOS
 
-原生编译不需要 GTK。创建 `.app` 需要 `cargo-bundle`，生成现有 `.icns` 时需要 ImageMagick：
+在安装了 Xcode 命令行工具和 Rust stable 的 Mac 上，从仓库根目录运行与发布流程相同的打包脚本。
 
 ```sh
-brew install imagemagick
-cargo install cargo-bundle
-scripts/makeicns.sh
-cargo bundle --release --bin crossdesk
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+brew install imagemagick librsvg
+bash scripts/package-macos.sh
 ```
 
 产物为：
 
 ```text
-target/release/bundle/osx/CrossDesk.app
+target/bundle/CrossDesk.app
+target/dist/CrossDesk-macos-universal.dmg
+target/dist/CrossDesk-macos-universal.zip
 ```
 
 首次启动时授予“辅助功能”，重新启动后再确认“输入监控”。设置页会轮询权限并在需要时提供“立即重启”。运行期间撤销输入权限会触发安全退出，避免事件捕获残留。`LSUIElement` 使 bundle 以菜单栏应用运行，关闭窗口后可从菜单栏重新打开。
 
-未签名的本地构建可能需要：
+Apple Silicon 和 Intel 共用一个安装包。打开 DMG，将 CrossDesk 拖到 Applications，再从“应用程序”启动。当前使用临时签名，尚未经过 Apple 公证。如果 macOS 拦截已核实来源的安装包，请在“系统设置 → 隐私与安全性”中选择“仍要打开”。
 
-```sh
-xattr -rd com.apple.quarantine "CrossDesk.app"
-```
+首次连接时如系统询问，请允许访问本地网络。“添加设备”会同时通过可用的 Wi-Fi 和有线网卡查找附近的 CrossDesk 设备。若之前拒绝了请求，请在“系统设置 → 隐私与安全性 → 本地网络”中允许 CrossDesk，再重新扫描。
 
 ## 手工验收
 

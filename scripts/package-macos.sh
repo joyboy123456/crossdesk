@@ -25,6 +25,12 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 ditto -c -k --keepParent "$app" target/dist/CrossDesk-macos-universal.zip
-hdiutil create -volname CrossDesk -srcfolder target/bundle -format UDZO target/dist/CrossDesk-macos-universal.dmg
+
+# Only the DMG needs the Applications shortcut. Stage just this build.
+staging=$(mktemp -d target/crossdesk-dmg.XXXXXX)
+trap 'rm -rf "$staging"' EXIT
+ditto "$app" "$staging/CrossDesk.app"
+ln -s /Applications "$staging/Applications"
+hdiutil create -ov -volname CrossDesk -srcfolder "$staging" -format UDZO target/dist/CrossDesk-macos-universal.dmg
 hdiutil verify target/dist/CrossDesk-macos-universal.dmg
 git rev-parse HEAD > target/dist/commit.txt

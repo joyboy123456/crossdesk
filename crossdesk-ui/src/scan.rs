@@ -24,6 +24,9 @@ use tokio::{
 
 #[cfg(windows)]
 mod adapters;
+#[cfg(target_os = "macos")]
+#[path = "scan/macos.rs"]
+mod adapters;
 
 /// how long one scan listens for announcements
 const SCAN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -93,18 +96,18 @@ fn run_worker(tx: Sender<ScanEvent>, ctx: egui::Context) {
 }
 
 async fn scan(tx: Sender<ScanEvent>, ctx: egui::Context) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let plan = adapters::scan_plan().unwrap_or_else(|error| {
-        log::warn!("could not enumerate Windows IPv4 interfaces: {error}");
+        log::warn!("could not enumerate IPv4 interfaces: {error}");
         ScanPlan::default()
     });
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let plan = ScanPlan::default();
 
     if !plan.local_ips.is_empty() {
         emit(&tx, &ctx, ScanEvent::LocalAddresses(plan.local_ips));
     }
-    // Start all physical LANs in the same time window, Ethernet first.
+    // Start all selected LANs in the same time window.
     let results = join_all(
         plan.targets
             .iter()
